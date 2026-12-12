@@ -10,7 +10,7 @@ use crate::bridge::BrowserBridge;
 use crate::browser::log_file_path;
 use crate::config::{
     DeliverConfig, JobItem, build_search_url, city_display_name, decode_boss_salary,
-    effective_cities, split_keywords,
+    effective_cities, normalize_platform, split_keywords,
 };
 use crate::db::{JobDb, PLATFORM_BOSS};
 use base64::Engine;
@@ -149,14 +149,20 @@ impl AppState {
         }
     }
 
-    pub async fn refresh_counts(&self) {
-        let (pending, delivered, delivered_today) = self.db.count_stats(PLATFORM_BOSS);
+    pub async fn refresh_counts_for(&self, platform: &str) {
+        let p = normalize_platform(platform);
+        let (pending, delivered, delivered_today) = self.db.count_stats(p);
         let daily_limit = self.db.load_config().daily_limit;
         let mut st = self.status.lock().await;
         st.queue_total = pending;
         st.delivered_total = delivered;
         st.delivered_today = delivered_today;
         st.daily_limit = daily_limit;
+    }
+
+    pub async fn refresh_counts(&self) {
+        let p = self.db.load_config().platform;
+        self.refresh_counts_for(&p).await;
     }
 
     pub fn should_stop(&self) -> bool {
@@ -251,6 +257,7 @@ async fn wait_until_element_present(
     tab_id: u64,
     selector: &str,
     label: &str,
+    text_contains: &str,
     initial_timeout_secs: u64,
     auto_click_confirm_selector: Option<&str>,
 ) -> Option<Value> {
@@ -298,6 +305,7 @@ async fn wait_until_element_present(
                 json!({
                     "tab_id": tab_id,
                     "selector": selector,
+                    "text_contains": text_contains,
                     "action": "check"
                 }),
                 10,
@@ -467,18 +475,24 @@ async fn send_image_in_chat(
     false
 }
 
-/// 阶段 1：按 城市 -> 关键词 依次采集，每完成一个关键词立刻写入 SQLite 去重并更新城市进度
+/// 阶段 1：按 城市 -> 关键词 依次采集（支持 BOSS直聘 与 猎聘），每完成一个关键词立刻写入 SQLite 去重
 pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(), String> {
+    let platform = normalize_platform(&cfg.platform);
     let keywords = split_keywords(&cfg.keywords);
     if keywords.is_empty() {
         return Err("请至少填写一个岗位搜索关键词".to_string());
     }
-    let cities = effective_cities(&cfg);
+    let cities = effective_cities(platform, &cfg);
     let per_kw = cfg.per_keyword_count.max(1);
     let mut search_tab_id: Option<u64> = None;
     let mut session_new_total = 0usize;
 
-    // 清空上一轮的城市进度记录
+    let list_selector = if platform == "liepin" {
+        "div[class*='jobCardPcContainer'], div[class*='job-card-pc-container'], a[href*='/job/'], a[href*='/a/']"
+    } else {
+        "li.job-card-box, li.job-card-wrapper, a[href*='/job_detail/']"
+    };
+
     {
         let mut st = state.status.lock().await;
         st.city_progress.clear();
@@ -489,7 +503,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
             break;
         }
 
-        let city_name = city_display_name(&cfg, city_code);
+        let city_name = city_display_name(platform, &cfg, city_code);
         state
             .push_log("info", format!("开始采集「{}」的岗位", city_name))
             .await;
@@ -510,12 +524,11 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                 break;
             }
 
-            let search_url = build_search_url(&cfg, city_code, kw);
+            let search_url = build_search_url(platform, &cfg, city_code, kw);
             state
                 .set_phase("collecting", format!("正在采集「{}」- 关键词「{}」", city_name, kw))
                 .await;
 
-            // 复用同一个采集标签页，减少反复开关开销
             let tab_id = match search_tab_id {
                 None => {
                     let res = state
@@ -542,7 +555,6 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                         .call("goto", json!({ "tab_id": tid, "url": search_url }), 20)
                         .await;
                     if !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-                        // 若标签页被手动关闭，重新打开一个继续
                         let reopen = state
                             .bridge
                             .call(
@@ -566,8 +578,9 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
             let found = wait_until_element_present(
                 &state,
                 tab_id,
-                "li.job-card-box, li.job-card-wrapper, a[href*='/job_detail/']",
+                list_selector,
                 &format!("「{}」关键词「{}」的岗位列表", city_name, kw),
+                "",
                 10,
                 None,
             )
@@ -581,7 +594,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                 .bridge
                 .call(
                     "collect_jobs",
-                    json!({ "tab_id": tab_id, "target": per_kw }),
+                    json!({ "tab_id": tab_id, "target": per_kw, "platform": platform }),
                     timeout_secs,
                 )
                 .await;
@@ -603,7 +616,11 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string(),
-                            salary: decode_boss_salary(raw_salary),
+                            salary: if platform == "boss" {
+                                decode_boss_salary(raw_salary)
+                            } else {
+                                raw_salary.trim().to_string()
+                            },
                             area: item
                                 .get("area")
                                 .and_then(|v| v.as_str())
@@ -616,13 +633,12 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                 }
             }
 
-            // 立刻写入 SQLite 数据库并自动去重（跳过历史上已投递或已入队的岗位）
             let new_count = state
                 .db
-                .insert_collected_jobs(PLATFORM_BOSS, &batch)
+                .insert_collected_jobs(platform, &batch)
                 .unwrap_or(0);
             session_new_total += new_count;
-            state.refresh_counts().await;
+            state.refresh_counts_for(platform).await;
 
             {
                 let mut st = state.status.lock().await;
@@ -669,31 +685,135 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
             .call("close_tab", json!({ "tab_id": tid }), 5)
             .await;
     }
-    state.refresh_counts().await;
+    state.refresh_counts_for(platform).await;
     Ok(())
 }
 
-/// 阶段 2：单标签页复用投递（只开 1 个新标签页，全程通过 goto 复用投递，减少浏览器开销）
+/// 猎聘单岗位三步投递流程：聊一聊 -> 发简历 -> 立即投递（使用平台在线简历，不需要本地图片）
+async fn deliver_single_liepin_job(state: &Arc<AppState>, tab_id: u64) -> bool {
+    let clickable_sel = "button, a, div[role='button'], span";
+
+    // 1. 等待并点击“聊一聊”（超时 8 秒缺失则置顶提醒人工验证）
+    let chat_btn = wait_until_element_present(
+        state,
+        tab_id,
+        clickable_sel,
+        "猎聘「聊一聊」按钮",
+        "聊一聊",
+        8,
+        None,
+    )
+    .await;
+    if chat_btn.is_none() || !wait_if_paused(state).await {
+        return false;
+    }
+    let _ = state
+        .bridge
+        .call(
+            "query_selector",
+            json!({
+                "tab_id": tab_id,
+                "selector": clickable_sel,
+                "text_contains": "聊一聊",
+                "action": "click"
+            }),
+            10,
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    // 2. 等待聊天浮层出现并点击“发简历”
+    let mut clicked_send_resume = false;
+    for _ in 0..8 {
+        if !wait_if_paused(state).await {
+            return false;
+        }
+        let res = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": "button, a, div, span",
+                    "text_contains": "发简历",
+                    "action": "click"
+                }),
+                10,
+            )
+            .await;
+        if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+            && res.get("found").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            clicked_send_resume = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    if !clicked_send_resume {
+        state
+            .push_log("warn", "未找到「发简历」按钮（可能该岗位已投递或不支持直接发简历），跳过。")
+            .await;
+        return false;
+    }
+
+    tokio::time::sleep(Duration::from_millis(800)).await;
+
+    // 3. 点击确认按钮“立即投递”
+    for _ in 0..6 {
+        if !wait_if_paused(state).await {
+            return false;
+        }
+        let res = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": "button, a, div, span",
+                    "text_contains": "立即投递",
+                    "action": "click"
+                }),
+                10,
+            )
+            .await;
+        if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+            && res.get("found").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            return true;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    state
+        .push_log("warn", "点击「发简历」后未检测到「立即投递」确认按钮，已按完成处理并继续。")
+        .await;
+    true
+}
+
+/// 阶段 2：单标签页复用投递（支持 BOSS直聘 与 猎聘）
 pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(), String> {
-    let pending = state.db.list_pending_jobs(PLATFORM_BOSS)?;
+    let platform = normalize_platform(&cfg.platform);
+    let pending = state.db.list_pending_jobs(platform)?;
     if pending.is_empty() {
         state
-            .push_log("info", "数据库中暂无待投递岗位，请先执行采集。")
+            .push_log("info", "当前平台数据库中暂无待投递岗位，请先执行采集。")
             .await;
         return Ok(());
     }
 
-    let img_payload = if cfg.image_path.trim().is_empty() {
-        None
-    } else {
+    let img_payload = if platform == "boss" && !cfg.image_path.trim().is_empty() {
         Some(load_image_payload(&cfg.image_path)?)
+    } else {
+        None
     };
 
     state
         .push_log(
             "info",
             format!(
-                "开始批量投递：待投递 {} 个岗位，间隔 {} 秒，单标签页复用（{}）。",
+                "开始批量投递 [{}]：待投递 {} 个岗位，间隔 {} 秒，单标签页复用（{}）。",
+                if platform == "liepin" { "猎聘" } else { "BOSS直聘" },
                 pending.len(),
                 cfg.interval_secs,
                 if cfg.background_tab { "后台静默" } else { "前台可见" }
@@ -710,8 +830,7 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
             break;
         }
 
-        // 检查每日投递上限（Boss直聘默认每日上限 150 个）；达到后保留剩余待投队列供次日继续
-        let (remaining_pending, _, delivered_today) = state.db.count_stats(PLATFORM_BOSS);
+        let (remaining_pending, _, delivered_today) = state.db.count_stats(platform);
         if cfg.daily_limit > 0 && delivered_today >= cfg.daily_limit {
             state
                 .push_log(
@@ -744,7 +863,6 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
             )
             .await;
 
-        // 复用单个投递标签页：第 1 个岗位 open_tab，后续全部 goto 跳转，不关闭标签页
         let tab_id = match deliver_tab_id {
             None => {
                 let open_res = state
@@ -777,7 +895,6 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                     .call("goto", json!({ "tab_id": tid, "url": job.url }), 20)
                     .await;
                 if !go_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    // 兜底：若该标签页被人为关闭，重新开一个继续复用
                     let reopen = state
                         .bridge
                         .call(
@@ -798,98 +915,105 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
             }
         };
 
-        // 1. 等待“立即沟通 / 继续沟通”按钮（缺失则置顶提醒人工验证）
-        let chat_btn_selector = "a.btn-startchat, a.op-btn-chat";
-        let btn_found = wait_until_element_present(
-            &state,
-            tab_id,
-            chat_btn_selector,
-            "立即沟通/继续沟通按钮",
-            8,
-            None,
-        )
-        .await;
-
-        if btn_found.is_some() && wait_if_paused(&state).await {
-            // 2. 点击沟通按钮
-            let _ = state
-                .bridge
-                .call(
-                    "query_selector",
-                    json!({
-                        "tab_id": tab_id,
-                        "selector": chat_btn_selector,
-                        "action": "click"
-                    }),
-                    10,
-                )
-                .await;
-
-            // 3. 等待进入聊天页并检测到真正聊天输入框（期间自动点掉 .greet-boss-dialog 确认框）
-            let chat_input_selector =
-                "div#chat-input.chat-input[contenteditable='true'], #chat-input, textarea.input-area";
-            let greet_confirm = ".greet-boss-dialog .greet-boss-footer a.sure-btn";
-            let input_found = wait_until_element_present(
+        let delivered_ok = if platform == "liepin" {
+            deliver_single_liepin_job(&state, tab_id).await
+        } else {
+            let chat_btn_selector = "a.btn-startchat, a.op-btn-chat";
+            let btn_found = wait_until_element_present(
                 &state,
                 tab_id,
-                chat_input_selector,
-                "聊天输入框",
-                10,
-                Some(greet_confirm),
+                chat_btn_selector,
+                "立即沟通/继续沟通按钮",
+                "",
+                8,
+                None,
             )
             .await;
 
-            if input_found.is_some() && wait_if_paused(&state).await {
-                // 4. 输入打招呼文字并点击发送
-                if !cfg.greeting.trim().is_empty() {
-                    let _ = state
-                        .bridge
-                        .call(
-                            "query_selector",
-                            json!({
-                                "tab_id": tab_id,
-                                "selector": chat_input_selector,
-                                "action": "type",
-                                "text": cfg.greeting
-                            }),
-                            10,
-                        )
-                        .await;
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    let _ = state
-                        .bridge
-                        .call(
-                            "query_selector",
-                            json!({
-                                "tab_id": tab_id,
-                                "selector": "button[type='send'], button.btn-send, .btn-send",
-                                "action": "click"
-                            }),
-                            10,
-                        )
-                        .await;
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-
-                // 5. 发送本地图片简历（如已配置）
-                if let Some(ref payload) = img_payload {
-                    send_image_in_chat(&state, tab_id, payload).await;
-                }
-
-                // 6. 在 SQLite 中标记为已投递
-                let _ = state.db.mark_delivered(PLATFORM_BOSS, &job.url);
-                {
-                    let mut st = state.status.lock().await;
-                    st.session_success += 1;
-                }
-                state.refresh_counts().await;
-                state
-                    .push_log(
-                        "ok",
-                        format!("[{}/{}] 投递完成：{} | {}{}", seq, total, job.title, job.company, salary_display),
+            if btn_found.is_some() && wait_if_paused(&state).await {
+                let _ = state
+                    .bridge
+                    .call(
+                        "query_selector",
+                        json!({
+                            "tab_id": tab_id,
+                            "selector": chat_btn_selector,
+                            "action": "click"
+                        }),
+                        10,
                     )
                     .await;
+
+                let chat_input_selector =
+                    "div#chat-input.chat-input[contenteditable='true'], #chat-input, textarea.input-area";
+                let greet_confirm = ".greet-boss-dialog .greet-boss-footer a.sure-btn";
+                let input_found = wait_until_element_present(
+                    &state,
+                    tab_id,
+                    chat_input_selector,
+                    "聊天输入框",
+                    "",
+                    10,
+                    Some(greet_confirm),
+                )
+                .await;
+
+                if input_found.is_some() && wait_if_paused(&state).await {
+                    if !cfg.greeting.trim().is_empty() {
+                        let _ = state
+                            .bridge
+                            .call(
+                                "query_selector",
+                                json!({
+                                    "tab_id": tab_id,
+                                    "selector": chat_input_selector,
+                                    "action": "type",
+                                    "text": cfg.greeting
+                                }),
+                                10,
+                            )
+                            .await;
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        let _ = state
+                            .bridge
+                            .call(
+                                "query_selector",
+                                json!({
+                                    "tab_id": tab_id,
+                                    "selector": "button[type='send'], button.btn-send, .btn-send",
+                                    "action": "click"
+                                }),
+                                10,
+                            )
+                            .await;
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+
+                    if let Some(ref payload) = img_payload {
+                        send_image_in_chat(&state, tab_id, payload).await;
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
             }
+        };
+
+        if delivered_ok {
+            let _ = state.db.mark_delivered(platform, &job.url);
+            {
+                let mut st = state.status.lock().await;
+                st.session_success += 1;
+            }
+            state.refresh_counts_for(platform).await;
+            state
+                .push_log(
+                    "ok",
+                    format!("[{}/{}] 投递完成：{} | {}{}", seq, total, job.title, job.company, salary_display),
+                )
+                .await;
         }
 
         if seq < total && !state.should_stop() {
@@ -897,7 +1021,6 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
         }
     }
 
-    // 全部投递完成或停止后，统一关闭这 1 个复用标签页
     if let Some(tid) = deliver_tab_id {
         let _ = state
             .bridge

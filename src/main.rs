@@ -14,14 +14,17 @@ mod worker;
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State, WebSocketUpgrade},
+    extract::{DefaultBodyLimit, Query, State, WebSocketUpgrade},
     response::{Html, IntoResponse},
     routing::{get, post},
 };
 use base64::Engine;
 use bridge::BrowserBridge;
-use config::{DeliverConfig, build_search_url, city_display_name, effective_cities, split_keywords};
-use db::{JobDb, PLATFORM_BOSS};
+use config::{
+    DeliverConfig, build_search_url, city_display_name, effective_cities, normalize_platform,
+    split_keywords,
+};
+use db::JobDb;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
@@ -34,6 +37,12 @@ const INDEX_HTML: &str = include_str!("../web/index.html");
 #[derive(Deserialize)]
 struct LaunchReq {
     browser: String,
+    platform: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PlatformQuery {
+    platform: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,10 +53,16 @@ struct StartReq {
 
 #[derive(Deserialize)]
 struct DeletePendingReq {
+    platform: Option<String>,
     scope: String, // "city" | "keyword" | "id"
     city_code: Option<String>,
     keyword: Option<String>,
     id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct ClearDeliveredReq {
+    platform: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -56,14 +71,18 @@ struct UploadResumeReq {
     base64: String,
 }
 
-async fn api_pending_jobs(State(state): State<Arc<AppState>>) -> Json<Value> {
+async fn api_pending_jobs(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<PlatformQuery>,
+) -> Json<Value> {
     let cfg = state.db.load_config();
-    match state.db.list_pending_rows(PLATFORM_BOSS) {
+    let platform = normalize_platform(q.platform.as_deref().unwrap_or(&cfg.platform));
+    match state.db.list_pending_rows(platform) {
         Ok(rows) => {
             let items: Vec<Value> = rows
                 .into_iter()
                 .map(|r| {
-                    let cname = city_display_name(&cfg, &r.city_code);
+                    let cname = city_display_name(platform, &cfg, &r.city_code);
                     json!({
                         "id": r.id,
                         "url": r.url,
@@ -78,7 +97,7 @@ async fn api_pending_jobs(State(state): State<Arc<AppState>>) -> Json<Value> {
                 })
                 .collect();
             let total = items.len();
-            Json(json!({ "ok": true, "total": total, "jobs": items }))
+            Json(json!({ "ok": true, "platform": platform, "total": total, "jobs": items }))
         }
         Err(e) => Json(json!({ "ok": false, "error": e })),
     }
@@ -88,24 +107,26 @@ async fn api_delete_pending(
     State(state): State<Arc<AppState>>,
     Json(req): Json<DeletePendingReq>,
 ) -> Json<Value> {
+    let cfg = state.db.load_config();
+    let platform = normalize_platform(req.platform.as_deref().unwrap_or(&cfg.platform));
     let result = match req.scope.as_str() {
         "city" => state
             .db
-            .delete_pending_by_city(PLATFORM_BOSS, req.city_code.as_deref().unwrap_or("")),
+            .delete_pending_by_city(platform, req.city_code.as_deref().unwrap_or("")),
         "keyword" => state.db.delete_pending_by_keyword(
-            PLATFORM_BOSS,
+            platform,
             req.city_code.as_deref(),
             req.keyword.as_deref().unwrap_or(""),
         ),
         "id" => state
             .db
-            .delete_pending_by_id(PLATFORM_BOSS, req.id.unwrap_or(0)),
+            .delete_pending_by_id(platform, req.id.unwrap_or(0)),
         _ => Err("不支持的删除范围".to_string()),
     };
 
     match result {
         Ok(deleted) => {
-            state.refresh_counts().await;
+            state.refresh_counts_for(platform).await;
             state
                 .push_log("info", format!("已从待投岗位队列中删除 {} 条记录。", deleted))
                 .await;
@@ -138,8 +159,18 @@ async fn index_page() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
 
-async fn api_status(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let st = state.status.lock().await.clone();
+async fn api_status(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<PlatformQuery>,
+) -> Json<Value> {
+    let mut st = state.status.lock().await.clone();
+    if let Some(p) = q.platform.as_deref() {
+        let norm = normalize_platform(p);
+        let (pending, delivered, delivered_today) = state.db.count_stats(norm);
+        st.queue_total = pending;
+        st.delivered_total = delivered;
+        st.delivered_today = delivered_today;
+    }
     let logs: Vec<_> = state.logs.lock().await.iter().cloned().collect();
     Json(json!({
         "connected": state.bridge.is_connected(),
@@ -157,15 +188,16 @@ async fn api_save_config(
     State(state): State<Arc<AppState>>,
     Json(cfg): Json<DeliverConfig>,
 ) -> Json<Value> {
+    let platform = normalize_platform(&cfg.platform);
     match state.db.save_config(&cfg) {
         Ok(_) => {
-            state.refresh_counts().await;
-            let cities = effective_cities(&cfg);
+            state.refresh_counts_for(platform).await;
+            let cities = effective_cities(platform, &cfg);
             let kws = split_keywords(&cfg.keywords);
             let mut preview_urls = Vec::new();
             for c in &cities {
                 for kw in &kws {
-                    preview_urls.push(build_search_url(&cfg, c, kw));
+                    preview_urls.push(build_search_url(platform, &cfg, c, kw));
                 }
             }
             Json(json!({ "ok": true, "preview_urls": preview_urls }))
@@ -178,7 +210,12 @@ async fn api_launch_browser(
     State(state): State<Arc<AppState>>,
     Json(req): Json<LaunchReq>,
 ) -> Json<Value> {
-    let start_url = "https://www.zhipin.com/web/geek/jobs";
+    let platform = normalize_platform(req.platform.as_deref().unwrap_or("boss"));
+    let start_url = if platform == "liepin" {
+        "https://www.liepin.com/zhaopin/"
+    } else {
+        "https://www.zhipin.com/web/geek/jobs"
+    };
     match browser::launch_browser_with_extension(&req.browser, start_url) {
         Ok(msg) => {
             state.push_log("ok", &msg).await;
@@ -275,11 +312,22 @@ async fn api_stop(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
-async fn api_clear_delivered(State(state): State<Arc<AppState>>) -> Json<Value> {
-    match state.db.clear_delivered(PLATFORM_BOSS) {
+async fn api_clear_delivered(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<ClearDeliveredReq>>,
+) -> Json<Value> {
+    let cfg = state.db.load_config();
+    let platform = normalize_platform(
+        body.as_ref()
+            .and_then(|b| b.platform.as_deref())
+            .unwrap_or(&cfg.platform),
+    );
+    match state.db.clear_delivered(platform) {
         Ok(_) => {
-            state.refresh_counts().await;
-            state.push_log("info", "已清空当前平台的历史投递去重记录。").await;
+            state.refresh_counts_for(platform).await;
+            state
+                .push_log("info", format!("已清空平台 [{}] 的历史投递去重记录。", platform))
+                .await;
             Json(json!({ "ok": true }))
         }
         Err(e) => Json(json!({ "ok": false, "error": e })),

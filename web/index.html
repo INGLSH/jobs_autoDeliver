@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Boss直聘自动投递</title>
+  <title>招聘自动投递</title>
   <style>
     :root {
       --color-primary: #0D9488;
@@ -620,7 +620,7 @@
               <path d="M2 13h20"></path>
             </svg>
           </span>
-          <h1>Boss直聘自动投递</h1>
+          <h1>招聘自动投递</h1>
         </div>
         <nav class="nav-tabs" aria-label="主导航">
           <button id="tabConsole" type="button" class="nav-tab active" onclick="switchView('console')">控制台</button>
@@ -684,6 +684,10 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
               搜索条件
             </h2>
+            <div class="nav-tabs" role="radiogroup" aria-label="选择招聘平台">
+              <button id="platBoss" type="button" class="nav-tab active" onclick="switchPlatform('boss')">BOSS直聘</button>
+              <button id="platLiepin" type="button" class="nav-tab" onclick="switchPlatform('liepin')">猎聘</button>
+            </div>
           </div>
 
           <div class="field">
@@ -722,54 +726,93 @@
             </div>
           </div>
 
-          <!-- 求职类型 -->
-          <div class="field">
-            <div class="field-head"><span class="field-label">求职类型</span></div>
-            <div class="chip-group">
-              <label class="chip"><input type="radio" name="jobType" value="" onchange="updateUrlPreview()" /> 不限</label>
-              <label class="chip"><input type="radio" name="jobType" value="1901" onchange="updateUrlPreview()" /> 全职</label>
-              <label class="chip"><input type="radio" name="jobType" value="1902" onchange="updateUrlPreview()" /> 实习</label>
-              <label class="chip"><input type="radio" name="jobType" value="1903" onchange="updateUrlPreview()" /> 兼职</label>
+          <!-- BOSS直聘专属筛选 -->
+          <div id="bossFilters">
+            <div class="field">
+              <div class="field-head"><span class="field-label">求职类型</span></div>
+              <div class="chip-group">
+                <label class="chip"><input type="radio" name="jobType" value="" onchange="updateUrlPreview()" /> 不限</label>
+                <label class="chip"><input type="radio" name="jobType" value="1901" onchange="updateUrlPreview()" /> 全职</label>
+                <label class="chip"><input type="radio" name="jobType" value="1902" onchange="updateUrlPreview()" /> 实习</label>
+                <label class="chip"><input type="radio" name="jobType" value="1903" onchange="updateUrlPreview()" /> 兼职</label>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-head">
+                <span class="field-label">学历要求 <span id="degreeCountTag" class="count-tag">不限</span></span>
+                <button type="button" class="link-btn" onclick="clearGroup('#degreeGroup')">清空</button>
+              </div>
+              <div class="chip-group" id="degreeGroup">
+                <label class="chip"><input type="checkbox" value="202" onchange="updateUrlPreview()" /> 大专</label>
+                <label class="chip"><input type="checkbox" value="203" onchange="updateUrlPreview()" /> 本科</label>
+                <label class="chip"><input type="checkbox" value="204" onchange="updateUrlPreview()" /> 硕士</label>
+                <label class="chip"><input type="checkbox" value="205" onchange="updateUrlPreview()" /> 博士</label>
+                <label class="chip"><input type="checkbox" value="206" onchange="updateUrlPreview()" /> 高中</label>
+                <label class="chip"><input type="checkbox" value="208" onchange="updateUrlPreview()" /> 中专/中技</label>
+                <label class="chip"><input type="checkbox" value="209" onchange="updateUrlPreview()" /> 初中及以下</label>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-head">
+                <span class="field-label">职位类型 <span id="posCountTag" class="count-tag">不限</span></span>
+                <button type="button" class="link-btn" onclick="clearGroup('#posGroup', 'positionCustom')">清空</button>
+              </div>
+              <div class="chip-group" id="posGroup">
+                <label class="chip"><input type="checkbox" value="100109" onchange="updateUrlPreview()" /> Python</label>
+                <label class="chip"><input type="checkbox" value="100301" onchange="updateUrlPreview()" /> 测试工程师</label>
+                <label class="chip"><input type="checkbox" value="100101" onchange="updateUrlPreview()" /> Java</label>
+                <label class="chip"><input type="checkbox" value="100102" onchange="updateUrlPreview()" /> C++</label>
+                <label class="chip"><input type="checkbox" value="100116" onchange="updateUrlPreview()" /> Go</label>
+                <label class="chip"><input type="checkbox" value="100901" onchange="updateUrlPreview()" /> 前端开发</label>
+                <label class="chip"><input type="checkbox" value="100123" onchange="updateUrlPreview()" /> 全栈工程师</label>
+                <label class="chip"><input type="checkbox" value="101301" onchange="updateUrlPreview()" /> 算法工程师</label>
+                <label class="chip"><input type="checkbox" value="101310" onchange="updateUrlPreview()" /> 人工智能</label>
+                <label class="chip"><input type="checkbox" value="100401" onchange="updateUrlPreview()" /> 运维</label>
+                <label class="chip"><input type="checkbox" value="110101" onchange="updateUrlPreview()" /> 产品经理</label>
+              </div>
+              <input id="positionCustom" class="sub-input" type="text" placeholder="自定义补充职位编码（逗号分隔，如 100109,100301）" oninput="updateUrlPreview()" />
             </div>
           </div>
 
-          <!-- 学历要求多选 -->
-          <div class="field">
-            <div class="field-head">
-              <span class="field-label">学历要求 <span id="degreeCountTag" class="count-tag">不限</span></span>
-              <button type="button" class="link-btn" onclick="clearGroup('#degreeGroup')">清空</button>
+          <!-- 猎聘专属筛选 -->
+          <div id="liepinFilters" class="view-hidden">
+            <div class="field">
+              <div class="field-head"><span class="field-label">招聘者活跃 / 发布时间（pubTime）</span></div>
+              <div class="chip-group">
+                <label class="chip"><input type="radio" name="lpPubTime" value="" onchange="updateUrlPreview()" /> 不限</label>
+                <label class="chip"><input type="radio" name="lpPubTime" value="1" onchange="updateUrlPreview()" /> 1天内</label>
+                <label class="chip"><input type="radio" name="lpPubTime" value="3" onchange="updateUrlPreview()" /> 3天内活跃</label>
+                <label class="chip"><input type="radio" name="lpPubTime" value="7" onchange="updateUrlPreview()" /> 7天内</label>
+                <label class="chip"><input type="radio" name="lpPubTime" value="30" onchange="updateUrlPreview()" /> 30天内</label>
+              </div>
             </div>
-            <div class="chip-group" id="degreeGroup">
-              <label class="chip"><input type="checkbox" value="202" onchange="updateUrlPreview()" /> 大专</label>
-              <label class="chip"><input type="checkbox" value="203" onchange="updateUrlPreview()" /> 本科</label>
-              <label class="chip"><input type="checkbox" value="204" onchange="updateUrlPreview()" /> 硕士</label>
-              <label class="chip"><input type="checkbox" value="205" onchange="updateUrlPreview()" /> 博士</label>
-              <label class="chip"><input type="checkbox" value="206" onchange="updateUrlPreview()" /> 高中</label>
-              <label class="chip"><input type="checkbox" value="208" onchange="updateUrlPreview()" /> 中专/中技</label>
-              <label class="chip"><input type="checkbox" value="209" onchange="updateUrlPreview()" /> 初中及以下</label>
-            </div>
-          </div>
 
-          <!-- 职位类型多选 -->
-          <div class="field">
-            <div class="field-head">
-              <span class="field-label">职位类型 <span id="posCountTag" class="count-tag">不限</span></span>
-              <button type="button" class="link-btn" onclick="clearGroup('#posGroup', 'positionCustom')">清空</button>
+            <div class="field">
+              <div class="field-head"><span class="field-label">工作经验（workYearCode）</span></div>
+              <div class="chip-group">
+                <label class="chip"><input type="radio" name="lpWorkYear" value="" onchange="updateUrlPreview()" /> 不限</label>
+                <label class="chip"><input type="radio" name="lpWorkYear" value="2" onchange="updateUrlPreview()" /> 实习生</label>
+                <label class="chip"><input type="radio" name="lpWorkYear" value="1" onchange="updateUrlPreview()" /> 应届生</label>
+                <label class="chip"><input type="radio" name="lpWorkYear" value="0$1" onchange="updateUrlPreview()" /> 0~1年</label>
+                <label class="chip"><input type="radio" name="lpWorkYear" value="1$3" onchange="updateUrlPreview()" /> 1~3年</label>
+                <label class="chip"><input type="radio" name="lpWorkYear" value="3$5" onchange="updateUrlPreview()" /> 3~5年</label>
+                <label class="chip"><input type="radio" name="lpWorkYear" value="5$10" onchange="updateUrlPreview()" /> 5~10年</label>
+                <label class="chip"><input type="radio" name="lpWorkYear" value="10$999" onchange="updateUrlPreview()" /> 10年以上</label>
+              </div>
             </div>
-            <div class="chip-group" id="posGroup">
-              <label class="chip"><input type="checkbox" value="100109" onchange="updateUrlPreview()" /> Python</label>
-              <label class="chip"><input type="checkbox" value="100301" onchange="updateUrlPreview()" /> 测试工程师</label>
-              <label class="chip"><input type="checkbox" value="100101" onchange="updateUrlPreview()" /> Java</label>
-              <label class="chip"><input type="checkbox" value="100102" onchange="updateUrlPreview()" /> C++</label>
-              <label class="chip"><input type="checkbox" value="100116" onchange="updateUrlPreview()" /> Go</label>
-              <label class="chip"><input type="checkbox" value="100901" onchange="updateUrlPreview()" /> 前端开发</label>
-              <label class="chip"><input type="checkbox" value="100123" onchange="updateUrlPreview()" /> 全栈工程师</label>
-              <label class="chip"><input type="checkbox" value="101301" onchange="updateUrlPreview()" /> 算法工程师</label>
-              <label class="chip"><input type="checkbox" value="101310" onchange="updateUrlPreview()" /> 人工智能</label>
-              <label class="chip"><input type="checkbox" value="100401" onchange="updateUrlPreview()" /> 运维</label>
-              <label class="chip"><input type="checkbox" value="110101" onchange="updateUrlPreview()" /> 产品经理</label>
+
+            <div class="field">
+              <div class="field-head"><span class="field-label">学历要求（eduLevel）</span></div>
+              <div class="chip-group">
+                <label class="chip"><input type="radio" name="lpEduLevel" value="" onchange="updateUrlPreview()" /> 不限</label>
+                <label class="chip"><input type="radio" name="lpEduLevel" value="050" onchange="updateUrlPreview()" /> 大专</label>
+                <label class="chip"><input type="radio" name="lpEduLevel" value="040" onchange="updateUrlPreview()" /> 本科</label>
+                <label class="chip"><input type="radio" name="lpEduLevel" value="030" onchange="updateUrlPreview()" /> 硕士</label>
+                <label class="chip"><input type="radio" name="lpEduLevel" value="010" onchange="updateUrlPreview()" /> 博士</label>
+              </div>
             </div>
-            <input id="positionCustom" class="sub-input" type="text" placeholder="自定义补充职位编码（逗号分隔，如 100109,100301）" oninput="updateUrlPreview()" />
           </div>
 
           <div class="field">
@@ -786,20 +829,28 @@
             </h2>
           </div>
 
-          <div class="field">
-            <div class="field-head"><label class="field-label" for="greeting">打招呼内容</label></div>
-            <textarea id="greeting" placeholder="输入发送给 HR 的打招呼话术"></textarea>
+          <div id="bossResumeFields">
+            <div class="field">
+              <div class="field-head"><label class="field-label" for="greeting">打招呼内容</label></div>
+              <textarea id="greeting" placeholder="输入发送给 HR 的打招呼话术"></textarea>
+            </div>
+
+            <div class="field">
+              <div class="field-head"><label class="field-label" for="imagePath">图片简历（可选）</label></div>
+              <div class="inline-input">
+                <input id="imagePath" type="text" placeholder="留空则只发文字；可点击右侧选择图片文件" />
+                <button type="button" class="btn" onclick="document.getElementById('resumeFileInput').click()">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                  选择图片
+                </button>
+                <input id="resumeFileInput" type="file" accept="image/*" style="display:none;" onchange="uploadResumeFile(this)" />
+              </div>
+            </div>
           </div>
 
-          <div class="field">
-            <div class="field-head"><label class="field-label" for="imagePath">图片简历（可选）</label></div>
-            <div class="inline-input">
-              <input id="imagePath" type="text" placeholder="留空则只发文字；可点击右侧选择图片文件" />
-              <button type="button" class="btn" onclick="document.getElementById('resumeFileInput').click()">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
-                选择图片
-              </button>
-              <input id="resumeFileInput" type="file" accept="image/*" style="display:none;" onchange="uploadResumeFile(this)" />
+          <div id="liepinResumeNote" class="field view-hidden">
+            <div class="task-strip" style="margin-bottom:0;">
+              猎聘投递流程：聊一聊 → 发简历 → 立即投递（直接使用平台已上传简历，无需选择本地图片）。
             </div>
           </div>
 
@@ -887,7 +938,7 @@
   <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
 
   <script>
-    const BUILTIN_CITIES = [
+    const BUILTIN_BOSS_CITIES = [
       { name: "全国", code: "100010000" },
       { name: "南京", code: "101190100" },
       { name: "上海", code: "101020100" },
@@ -911,13 +962,82 @@
       { name: "郑州", code: "101180100" }
     ];
 
-    let customCities = [];
+    const BUILTIN_LIEPIN_CITIES = [
+      { name: "全国", code: "410" },
+      { name: "南京", code: "060020" },
+      { name: "上海", code: "020" },
+      { name: "北京", code: "010" },
+      { name: "杭州", code: "070020" },
+      { name: "苏州", code: "060080" },
+      { name: "深圳", code: "050090" },
+      { name: "广州", code: "050020" },
+      { name: "成都", code: "280020" },
+      { name: "武汉", code: "170020" },
+      { name: "西安", code: "270020" },
+      { name: "合肥", code: "080020" },
+      { name: "长沙", code: "180020" },
+      { name: "重庆", code: "040" },
+      { name: "天津", code: "030" },
+      { name: "无锡", code: "060100" },
+      { name: "宁波", code: "070030" },
+      { name: "厦门", code: "090040" },
+      { name: "济南", code: "250020" },
+      { name: "青岛", code: "250070" },
+      { name: "郑州", code: "150020" }
+    ];
+
+    let currentPlatform = "boss";
+    let bossSelectedCities = ["101190100"];
+    let liepinSelectedCities = ["060020"];
+    let bossCustomCities = [];
+    let liepinCustomCities = [];
     let cachedExtDir = "";
     let lastLogCount = 0;
     let isCurrentlyPaused = false;
     let clearConfirmTimer = null;
     let shutdownConfirmTimer = null;
     let pendingJobsCache = [];
+
+    function activeBuiltinCities() {
+      return currentPlatform === "liepin" ? BUILTIN_LIEPIN_CITIES : BUILTIN_BOSS_CITIES;
+    }
+
+    function activeCustomCities() {
+      return currentPlatform === "liepin" ? liepinCustomCities : bossCustomCities;
+    }
+
+    function syncSelectedCitiesFromDom() {
+      const checked = uniqueList(
+        Array.from(document.querySelectorAll('#cityGroup input[type="checkbox"]:checked')).map(el => el.value)
+      );
+      if (currentPlatform === "liepin") liepinSelectedCities = checked;
+      else bossSelectedCities = checked;
+    }
+
+    function switchPlatform(platform) {
+      if (platform === currentPlatform) return;
+      syncSelectedCitiesFromDom();
+      currentPlatform = platform === "liepin" ? "liepin" : "boss";
+      applyPlatformView();
+      pollStatus();
+      if (!document.getElementById("viewPending").classList.contains("view-hidden")) {
+        loadPendingJobs();
+      }
+    }
+
+    function applyPlatformView() {
+      const isLiepin = currentPlatform === "liepin";
+      document.getElementById("platBoss").classList.toggle("active", !isLiepin);
+      document.getElementById("platLiepin").classList.toggle("active", isLiepin);
+      document.getElementById("bossFilters").classList.toggle("view-hidden", isLiepin);
+      document.getElementById("liepinFilters").classList.toggle("view-hidden", !isLiepin);
+      document.getElementById("bossResumeFields").classList.toggle("view-hidden", isLiepin);
+      document.getElementById("liepinResumeNote").classList.toggle("view-hidden", !isLiepin);
+      document.getElementById("newCityCode").placeholder = isLiepin
+        ? "猎聘城市代码（如 060020）"
+        : "BOSS城市代码（如 101191100）";
+      renderCityChips(isLiepin ? liepinSelectedCities : bossSelectedCities);
+    }
 
     function switchView(view) {
       const isPending = view === "pending";
@@ -930,7 +1050,7 @@
 
     async function loadPendingJobs() {
       try {
-        const res = await fetch("/api/pending-jobs").then(r => r.json());
+        const res = await fetch(`/api/pending-jobs?platform=${encodeURIComponent(currentPlatform)}`).then(r => r.json());
         if (!res.ok) {
           showError("加载待投岗位失败：" + (res.error || "未知错误"));
           return;
@@ -1059,7 +1179,7 @@
       const res = await fetch("/api/pending-jobs/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scope, ...payload })
+        body: JSON.stringify({ platform: currentPlatform, scope, ...payload })
       }).then(r => r.json());
       if (res.ok) {
         showToast(`已删除 ${res.deleted} 条待投岗位`);
@@ -1107,12 +1227,12 @@
       const selectedSet = new Set(selectedCodes || []);
       const group = document.getElementById("cityGroup");
       const all = [
-        ...BUILTIN_CITIES.map(c => ({ ...c, isCustom: false })),
-        ...customCities.map(c => ({ ...c, isCustom: true }))
+        ...activeBuiltinCities().map(c => ({ ...c, isCustom: false })),
+        ...activeCustomCities().map(c => ({ ...c, isCustom: true }))
       ];
       group.innerHTML = all.map(c => `
         <label class="chip">
-          <input type="checkbox" value="${esc(c.code)}" ${selectedSet.has(c.code) ? "checked" : ""} onchange="updateUrlPreview()" />
+          <input type="checkbox" value="${esc(c.code)}" ${selectedSet.has(c.code) ? "checked" : ""} onchange="syncSelectedCitiesFromDom(); updateUrlPreview()" />
           <span>${esc(c.name)}</span>
           ${c.isCustom ? `<button type="button" class="chip-del" title="删除自定义城市" onclick="removeCustomCity(event, '${esc(c.code)}')">×</button>` : ""}
         </label>
@@ -1127,19 +1247,20 @@
       const name = nameEl.value.trim();
       const code = codeEl.value.trim();
       if (!name || !code) {
-        showError("请同时填写自定义城市名称和城市代码（例如：常州 / 101191100）。");
+        showError("请同时填写自定义城市名称和城市代码。");
         return;
       }
-      const existsBuiltin = BUILTIN_CITIES.some(c => c.code === code);
-      const existsCustom = customCities.some(c => c.code === code);
-      if (!existsBuiltin && !existsCustom) {
-        customCities.push({ name, code });
+      const builtins = activeBuiltinCities();
+      const customs = activeCustomCities();
+      if (!builtins.some(c => c.code === code) && !customs.some(c => c.code === code)) {
+        customs.push({ name, code });
       }
-      const currentSelected = Array.from(document.querySelectorAll('#cityGroup input[type="checkbox"]:checked')).map(el => el.value);
-      currentSelected.push(code);
+      syncSelectedCitiesFromDom();
+      const sel = currentPlatform === "liepin" ? liepinSelectedCities : bossSelectedCities;
+      sel.push(code);
       nameEl.value = "";
       codeEl.value = "";
-      renderCityChips(uniqueList(currentSelected));
+      renderCityChips(uniqueList(sel));
       saveConfig(true);
       showToast(`已添加城市「${name}」`);
     }
@@ -1147,11 +1268,15 @@
     function removeCustomCity(event, code) {
       event.preventDefault();
       event.stopPropagation();
-      customCities = customCities.filter(c => c.code !== code);
-      const currentSelected = Array.from(document.querySelectorAll('#cityGroup input[type="checkbox"]:checked'))
-        .map(el => el.value)
-        .filter(v => v !== code);
-      renderCityChips(currentSelected);
+      if (currentPlatform === "liepin") {
+        liepinCustomCities = liepinCustomCities.filter(c => c.code !== code);
+        liepinSelectedCities = liepinSelectedCities.filter(v => v !== code);
+        renderCityChips(liepinSelectedCities);
+      } else {
+        bossCustomCities = bossCustomCities.filter(c => c.code !== code);
+        bossSelectedCities = bossSelectedCities.filter(v => v !== code);
+        renderCityChips(bossSelectedCities);
+      }
       saveConfig(true);
     }
 
@@ -1159,30 +1284,38 @@
       document.querySelectorAll(`${groupSelector} input[type="checkbox"]`).forEach(cb => {
         cb.checked = false;
       });
+      if (groupSelector === "#cityGroup") syncSelectedCitiesFromDom();
       if (customInputId) document.getElementById(customInputId).value = "";
       updateUrlPreview();
     }
 
     function collectFormConfig() {
-      const cities = uniqueList(
-        Array.from(document.querySelectorAll('#cityGroup input[type="checkbox"]:checked')).map(el => el.value)
-      );
+      syncSelectedCitiesFromDom();
       const positions = Array.from(document.querySelectorAll('#posGroup input[type="checkbox"]:checked')).map(el => el.value);
       const positionCustom = document.getElementById("positionCustom").value.trim();
       const jobTypeEl = document.querySelector('input[name="jobType"]:checked');
       const degrees = Array.from(document.querySelectorAll('#degreeGroup input[type="checkbox"]:checked')).map(el => el.value);
+      const lpPubTimeEl = document.querySelector('input[name="lpPubTime"]:checked');
+      const lpWorkYearEl = document.querySelector('input[name="lpWorkYear"]:checked');
+      const lpEduLevelEl = document.querySelector('input[name="lpEduLevel"]:checked');
 
       return {
+        platform: currentPlatform,
         keywords: document.getElementById("keywords").value.trim(),
         per_keyword_count: parseInt(document.getElementById("perKeywordCount").value, 10) || 30,
-        cities,
-        custom_cities: customCities,
+        cities: uniqueList(bossSelectedCities),
+        custom_cities: bossCustomCities,
         positions,
         position_custom: positionCustom,
         job_type: jobTypeEl ? jobTypeEl.value : "",
         degree: degrees,
         greeting: document.getElementById("greeting").value,
         image_path: document.getElementById("imagePath").value.trim(),
+        liepin_cities: uniqueList(liepinSelectedCities),
+        liepin_custom_cities: liepinCustomCities,
+        liepin_pub_time: lpPubTimeEl ? lpPubTimeEl.value : "",
+        liepin_work_year: lpWorkYearEl ? lpWorkYearEl.value : "",
+        liepin_edu_level: lpEduLevelEl ? lpEduLevelEl.value : "",
         interval_secs: parseInt(document.getElementById("intervalSecs").value, 10) || 2,
         daily_limit: (() => {
           const v = parseInt(document.getElementById("dailyLimit").value, 10);
@@ -1193,7 +1326,12 @@
     }
 
     function applyConfigToForm(cfg) {
-      customCities = Array.isArray(cfg.custom_cities) ? cfg.custom_cities : [];
+      currentPlatform = cfg.platform === "liepin" ? "liepin" : "boss";
+      bossCustomCities = Array.isArray(cfg.custom_cities) ? cfg.custom_cities : [];
+      liepinCustomCities = Array.isArray(cfg.liepin_custom_cities) ? cfg.liepin_custom_cities : [];
+      bossSelectedCities = uniqueList(cfg.cities || []);
+      liepinSelectedCities = uniqueList(cfg.liepin_cities || ["060020"]);
+
       document.getElementById("keywords").value = cfg.keywords || "";
       document.getElementById("perKeywordCount").value = cfg.per_keyword_count || 30;
       document.getElementById("greeting").value = cfg.greeting || "";
@@ -1201,16 +1339,6 @@
       document.getElementById("intervalSecs").value = cfg.interval_secs || 2;
       document.getElementById("dailyLimit").value = cfg.daily_limit ?? 150;
       document.getElementById("backgroundTab").checked = cfg.background_tab !== false;
-
-      // 若配置里有未在预设/自定义列表中的城市代码，自动补充为自定义项以便勾选回显
-      const known = new Set([...BUILTIN_CITIES.map(c => c.code), ...customCities.map(c => c.code)]);
-      for (const code of (cfg.cities || [])) {
-        if (code && !known.has(code)) {
-          customCities.push({ name: code, code });
-          known.add(code);
-        }
-      }
-      renderCityChips(cfg.cities || []);
 
       const jt = cfg.job_type || "";
       const jtInput = document.querySelector(`input[name="jobType"][value="${jt}"]`);
@@ -1228,31 +1356,55 @@
       });
       document.getElementById("positionCustom").value = cfgPos.filter(p => !presetPos.has(p)).join(",");
 
-      updateUrlPreview();
+      const lpPub = document.querySelector(`input[name="lpPubTime"][value="${cfg.liepin_pub_time ?? "3"}"]`);
+      if (lpPub) lpPub.checked = true;
+      const lpWork = document.querySelector(`input[name="lpWorkYear"][value="${cfg.liepin_work_year ?? "2"}"]`);
+      if (lpWork) lpWork.checked = true;
+      const lpEdu = document.querySelector(`input[name="lpEduLevel"][value="${cfg.liepin_edu_level ?? "040"}"]`);
+      if (lpEdu) lpEdu.checked = true;
+
+      applyPlatformView();
     }
 
     function updateUrlPreview() {
       const cfg = collectFormConfig();
-      const allPos = uniqueList([...cfg.positions, ...splitCodes(cfg.position_custom)]);
-
-      document.getElementById("cityCountTag").textContent = cfg.cities.length ? `已选 ${cfg.cities.length} 城` : "不限";
-      document.getElementById("degreeCountTag").textContent = cfg.degree.length ? `已选 ${cfg.degree.length} 项` : "不限";
-      document.getElementById("posCountTag").textContent = allPos.length ? `已选 ${allPos.length} 项` : "不限";
-
       const kws = splitCodes(cfg.keywords.replace(/\n/g, ","));
       const firstKw = kws[0] || "";
-      const firstCity = cfg.cities[0] || "";
-      const params = [];
-      if (firstCity) params.push("city=" + encodeURIComponent(firstCity));
-      if (allPos.length) params.push("position=" + allPos.join(","));
-      if (cfg.job_type) params.push("jobType=" + encodeURIComponent(cfg.job_type));
-      if (cfg.degree.length) params.push("degree=" + cfg.degree.join(","));
-      if (firstKw) params.push("query=" + encodeURIComponent(firstKw));
+      const activeCities = currentPlatform === "liepin" ? cfg.liepin_cities : cfg.cities;
+      document.getElementById("cityCountTag").textContent = activeCities.length ? `已选 ${activeCities.length} 城` : "不限";
 
-      const url = params.length
-        ? "https://www.zhipin.com/web/geek/jobs?" + params.join("&")
-        : "https://www.zhipin.com/web/geek/jobs";
-      const totalCombos = Math.max(cfg.cities.length, 1) * Math.max(kws.length, 1);
+      let url;
+      if (currentPlatform === "liepin") {
+        const firstCity = activeCities[0] || "";
+        const params = [];
+        if (firstKw) params.push("key=" + encodeURIComponent(firstKw));
+        if (firstCity) {
+          params.push("dq=" + encodeURIComponent(firstCity));
+          params.push("city=" + encodeURIComponent(firstCity));
+        }
+        if (cfg.liepin_pub_time) params.push("pubTime=" + encodeURIComponent(cfg.liepin_pub_time));
+        if (cfg.liepin_work_year) params.push("workYearCode=" + cfg.liepin_work_year);
+        if (cfg.liepin_edu_level) params.push("eduLevel=" + encodeURIComponent(cfg.liepin_edu_level));
+        params.push("scene=condition");
+        url = "https://www.liepin.com/zhaopin/?" + params.join("&");
+      } else {
+        const allPos = uniqueList([...cfg.positions, ...splitCodes(cfg.position_custom)]);
+        document.getElementById("degreeCountTag").textContent = cfg.degree.length ? `已选 ${cfg.degree.length} 项` : "不限";
+        document.getElementById("posCountTag").textContent = allPos.length ? `已选 ${allPos.length} 项` : "不限";
+
+        const firstCity = activeCities[0] || "";
+        const params = [];
+        if (firstCity) params.push("city=" + encodeURIComponent(firstCity));
+        if (allPos.length) params.push("position=" + allPos.join(","));
+        if (cfg.job_type) params.push("jobType=" + encodeURIComponent(cfg.job_type));
+        if (cfg.degree.length) params.push("degree=" + cfg.degree.join(","));
+        if (firstKw) params.push("query=" + encodeURIComponent(firstKw));
+        url = params.length
+          ? "https://www.zhipin.com/web/geek/jobs?" + params.join("&")
+          : "https://www.zhipin.com/web/geek/jobs";
+      }
+
+      const totalCombos = Math.max(activeCities.length, 1) * Math.max(kws.length, 1);
       document.getElementById("urlPreview").textContent =
         totalCombos > 1 ? `${url}   （共 ${totalCombos} 组搜索任务）` : url;
     }
@@ -1304,7 +1456,7 @@
       const res = await fetch("/api/launch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ browser })
+        body: JSON.stringify({ browser, platform: currentPlatform })
       }).then(r => r.json());
       if (res.ok) showToast(`已启动 ${browser === "edge" ? "Edge" : "Chrome"}`);
       else showError("启动浏览器失败：" + res.error);
@@ -1407,7 +1559,11 @@
       btn.dataset.confirming = "0";
       btn.textContent = "清空去重";
       btn.style.color = "";
-      await fetch("/api/clear-delivered", { method: "POST" });
+      await fetch("/api/clear-delivered", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ platform: currentPlatform })
+      });
       showToast("已清空当前平台历史去重记录");
     }
 
@@ -1433,7 +1589,7 @@
 
     async function pollStatus() {
       try {
-        const data = await fetch("/api/status").then(r => r.json());
+        const data = await fetch(`/api/status?platform=${encodeURIComponent(currentPlatform)}`).then(r => r.json());
         cachedExtDir = data.env?.extension_dir || "";
 
         const connPill = document.getElementById("connPill");

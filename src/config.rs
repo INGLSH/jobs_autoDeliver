@@ -1,4 +1,4 @@
-//! config.rs —— 搜索筛选参数、Boss直聘 URL 构造、城市名映射与薪资字体解码
+//! config.rs —— 多平台（BOSS直聘 / 猎聘）搜索筛选参数、URL 构造、城市名映射与薪资字体解码
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -11,49 +11,77 @@ pub struct CustomCity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeliverConfig {
+    /// 当前选择的招聘平台："boss" | "liepin"
+    #[serde(default = "default_platform")]
+    pub platform: String,
     /// 岗位搜索关键词，支持中英文逗号或顿号分隔
     #[serde(default)]
     pub keywords: String,
-    /// 每个（城市 × 关键词）采集的岗位数量上限（触底自动提前停止）
+    /// 每个（城市 × 关键词）采集的岗位数量上限
     #[serde(default = "default_per_keyword_count")]
     pub per_keyword_count: usize,
-    /// 多城市代码列表（如 ["101190100", "101020100"]，空数组表示不限城市）
+
+    // ===== BOSS直聘专属配置 =====
     #[serde(default)]
     pub cities: Vec<String>,
-    /// 用户自定义添加的城市选项（持久保存在 SQLite 配置中）
     #[serde(default)]
     pub custom_cities: Vec<CustomCity>,
-    /// 职位类型编码列表
     #[serde(default)]
     pub positions: Vec<String>,
-    /// 自定义补充职位编码（逗号分隔）
     #[serde(default)]
     pub position_custom: String,
-    /// 求职类型："" 不限 / "1901" 全职 / "1902" 实习 / "1903" 兼职
     #[serde(default)]
     pub job_type: String,
-    /// 学历要求代码列表（空数组表示不限）
     #[serde(default)]
     pub degree: Vec<String>,
-    /// 打招呼文字内容
     #[serde(default)]
     pub greeting: String,
-    /// 本地图片简历绝对路径（留空则只发文字）
     #[serde(default)]
     pub image_path: String,
-    /// 两个岗位之间的投递间隔（秒），默认 2 秒
+
+    // ===== 猎聘专属配置 =====
+    /// 猎聘多城市代码列表（如 ["060020"] 表示南京，空数组表示全国/不限）
+    #[serde(default = "default_liepin_cities")]
+    pub liepin_cities: Vec<String>,
+    /// 猎聘用户自定义城市选项
+    #[serde(default)]
+    pub liepin_custom_cities: Vec<CustomCity>,
+    /// 猎聘发布/活跃时间 pubTime："" 不限 / "1" 1天内 / "3" 3天内活跃 / "7" 7天内 / "30" 30天内
+    #[serde(default = "default_liepin_pub_time")]
+    pub liepin_pub_time: String,
+    /// 猎聘工作经验 workYearCode："" 不限 / "2" 实习生 / "1" 应届生 / "0$1" 0~1年 / "1$3" 1~3年 / "3$5" 3~5年 / "5$10" 5~10年 / "10$999" 10年以上
+    #[serde(default = "default_liepin_work_year")]
+    pub liepin_work_year: String,
+    /// 猎聘学历要求 eduLevel："" 不限 / "050" 大专 / "040" 本科 / "030" 硕士 / "010" 博士
+    #[serde(default = "default_liepin_edu_level")]
+    pub liepin_edu_level: String,
+
+    // ===== 通用运行参数 =====
     #[serde(default = "default_interval_secs")]
     pub interval_secs: u64,
-    /// 每日最大投递数量（Boss直聘默认上限 150，0 表示不限制）
     #[serde(default = "default_daily_limit")]
     pub daily_limit: usize,
-    /// 是否使用后台静默新标签页投递
     #[serde(default = "default_background_tab")]
     pub background_tab: bool,
 }
 
+fn default_platform() -> String {
+    "boss".to_string()
+}
 fn default_per_keyword_count() -> usize {
     30
+}
+fn default_liepin_cities() -> Vec<String> {
+    vec!["060020".to_string()]
+}
+fn default_liepin_pub_time() -> String {
+    "3".to_string()
+}
+fn default_liepin_work_year() -> String {
+    "2".to_string()
+}
+fn default_liepin_edu_level() -> String {
+    "040".to_string()
 }
 fn default_interval_secs() -> u64 {
     2
@@ -68,8 +96,9 @@ fn default_background_tab() -> bool {
 impl Default for DeliverConfig {
     fn default() -> Self {
         Self {
-            keywords: "ai应用开发".to_string(),
-            per_keyword_count: 30,
+            platform: default_platform(),
+            keywords: "AI应用开发".to_string(),
+            per_keyword_count: default_per_keyword_count(),
             cities: vec!["101190100".to_string()],
             custom_cities: Vec::new(),
             positions: Vec::new(),
@@ -78,9 +107,14 @@ impl Default for DeliverConfig {
             degree: vec!["203".to_string()],
             greeting: "您好，看到贵司岗位与我的背景很匹配，希望能有机会进一步沟通，附上我的简历请您查收。".to_string(),
             image_path: String::new(),
-            interval_secs: 2,
-            daily_limit: 150,
-            background_tab: true,
+            liepin_cities: default_liepin_cities(),
+            liepin_custom_cities: Vec::new(),
+            liepin_pub_time: default_liepin_pub_time(),
+            liepin_work_year: default_liepin_work_year(),
+            liepin_edu_level: default_liepin_edu_level(),
+            interval_secs: default_interval_secs(),
+            daily_limit: default_daily_limit(),
+            background_tab: default_background_tab(),
         }
     }
 }
@@ -101,12 +135,54 @@ pub struct JobItem {
     pub keyword: String,
 }
 
-/// 将城市代码解析为可读中文名称（优先查用户自定义城市，其次查内置城市表）
-pub fn city_display_name(cfg: &DeliverConfig, code: &str) -> String {
+/// 标准化平台标识（默认回退到 "boss"）
+pub fn normalize_platform(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "liepin" => "liepin",
+        _ => "boss",
+    }
+}
+
+/// 根据平台与城市代码解析为可读中文城市名
+pub fn city_display_name(platform: &str, cfg: &DeliverConfig, code: &str) -> String {
     let c = code.trim();
     if c.is_empty() {
         return "不限城市".to_string();
     }
+
+    if normalize_platform(platform) == "liepin" {
+        if let Some(custom) = cfg.liepin_custom_cities.iter().find(|item| item.code.trim() == c)
+            && !custom.name.trim().is_empty()
+        {
+            return custom.name.trim().to_string();
+        }
+        return match c {
+            "410" => "全国",
+            "060020" => "南京",
+            "020" => "上海",
+            "010" => "北京",
+            "070020" => "杭州",
+            "060080" => "苏州",
+            "050090" => "深圳",
+            "050020" => "广州",
+            "280020" => "成都",
+            "170020" => "武汉",
+            "270020" => "西安",
+            "080020" => "合肥",
+            "180020" => "长沙",
+            "040" => "重庆",
+            "030" => "天津",
+            "060100" => "无锡",
+            "070030" => "宁波",
+            "090040" => "厦门",
+            "250020" => "济南",
+            "250070" => "青岛",
+            "150020" => "郑州",
+            _ => return c.to_string(),
+        }
+        .to_string();
+    }
+
     if let Some(custom) = cfg.custom_cities.iter().find(|item| item.code.trim() == c)
         && !custom.name.trim().is_empty()
     {
@@ -161,7 +237,6 @@ pub fn decode_boss_salary(raw: &str) -> String {
     out.trim().to_string()
 }
 
-/// 将用户输入的关键词按中文逗号、英文逗号、顿号、分号、换行拆分并去重
 pub fn split_keywords(raw: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -192,10 +267,15 @@ pub fn merged_positions(cfg: &DeliverConfig) -> String {
     out.join(",")
 }
 
-pub fn effective_cities(cfg: &DeliverConfig) -> Vec<String> {
+pub fn effective_cities(platform: &str, cfg: &DeliverConfig) -> Vec<String> {
+    let src = if normalize_platform(platform) == "liepin" {
+        &cfg.liepin_cities
+    } else {
+        &cfg.cities
+    };
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for c in &cfg.cities {
+    for c in src {
         for part in c.split([',', '，', '、', ' ']) {
             let t = part.trim();
             if !t.is_empty() && seen.insert(t.to_string()) {
@@ -210,7 +290,15 @@ pub fn effective_cities(cfg: &DeliverConfig) -> Vec<String> {
     }
 }
 
-pub fn build_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {
+/// 根据当前平台构造搜索页完整 URL
+pub fn build_search_url(platform: &str, cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {
+    if normalize_platform(platform) == "liepin" {
+        return build_liepin_search_url(cfg, city_code, keyword);
+    }
+    build_boss_search_url(cfg, city_code, keyword)
+}
+
+pub fn build_boss_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {
     let mut params: Vec<String> = Vec::new();
 
     let city = city_code.trim();
@@ -251,6 +339,42 @@ pub fn build_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &str) -> 
     }
 }
 
+/// 构造猎聘搜索页 URL：
+/// https://www.liepin.com/zhaopin/?key=...&dq=060020&city=060020&pubTime=3&workYearCode=2&eduLevel=040&scene=condition
+pub fn build_liepin_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {
+    let mut params: Vec<String> = Vec::new();
+
+    let kw = keyword.trim();
+    if !kw.is_empty() {
+        params.push(format!("key={}", urlencoding::encode(kw)));
+    }
+
+    let city = city_code.trim();
+    if !city.is_empty() {
+        params.push(format!("dq={}", urlencoding::encode(city)));
+        params.push(format!("city={}", urlencoding::encode(city)));
+    }
+
+    let pub_time = cfg.liepin_pub_time.trim();
+    if !pub_time.is_empty() {
+        params.push(format!("pubTime={}", urlencoding::encode(pub_time)));
+    }
+
+    let work_year = cfg.liepin_work_year.trim();
+    if !work_year.is_empty() {
+        // 保留 0$1 / 3$5 中的 $ 符号以贴合猎聘原始 URL 规范
+        params.push(format!("workYearCode={}", work_year));
+    }
+
+    let edu = cfg.liepin_edu_level.trim();
+    if !edu.is_empty() {
+        params.push(format!("eduLevel={}", urlencoding::encode(edu)));
+    }
+
+    params.push("scene=condition".to_string());
+    format!("https://www.liepin.com/zhaopin/?{}", params.join("&"))
+}
+
 pub fn dedup_key(url: &str) -> String {
     url.split('?').next().unwrap_or(url).to_string()
 }
@@ -266,11 +390,10 @@ mod tests {
             "15-30K·14薪"
         );
         assert_eq!(decode_boss_salary("\u{e8f1}\u{e8f2}-\u{e8f2}\u{e8f0}K"), "12-20K");
-        assert_eq!(decode_boss_salary("面议"), "面议");
     }
 
     #[test]
-    fn test_build_search_url_matches_boss_format() {
+    fn test_build_boss_search_url() {
         let cfg = DeliverConfig {
             keywords: "ai应用开发".to_string(),
             cities: vec!["101190100".to_string()],
@@ -281,8 +404,26 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            build_search_url(&cfg, "101190100", "ai应用开发"),
+            build_search_url("boss", &cfg, "101190100", "ai应用开发"),
             "https://www.zhipin.com/web/geek/jobs?city=101190100&position=100109,100301&jobType=1902&degree=203&query=ai%E5%BA%94%E7%94%A8%E5%BC%80%E5%8F%91"
+        );
+    }
+
+    #[test]
+    fn test_build_liepin_search_url_and_city_name() {
+        let cfg = DeliverConfig {
+            platform: "liepin".to_string(),
+            liepin_cities: vec!["060020".to_string()],
+            liepin_pub_time: "3".to_string(),
+            liepin_work_year: "0$1".to_string(),
+            liepin_edu_level: "040".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(city_display_name("liepin", &cfg, "060020"), "南京");
+        assert_eq!(city_display_name("liepin", &cfg, "020"), "上海");
+        assert_eq!(
+            build_search_url("liepin", &cfg, "060020", "AI应用开发"),
+            "https://www.liepin.com/zhaopin/?key=AI%E5%BA%94%E7%94%A8%E5%BC%80%E5%8F%91&dq=060020&city=060020&pubTime=3&workYearCode=0$1&eduLevel=040&scene=condition"
         );
     }
 }

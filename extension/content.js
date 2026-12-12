@@ -297,6 +297,121 @@
   }
 
   /**
+   * 猎聘岗位卡片扫描：提取详情页 URL、岗位名称、公司与薪资并按 URL 去重
+   */
+  function scanLiepinJobsIntoMap(jobMap) {
+    // 关闭可能遮挡列表的订阅提示弹层
+    const closeSub = document.querySelector("div[class*='subscribe-close-btn']");
+    if (closeSub && isElementVisible(closeSub)) {
+      closeSub.click();
+    }
+
+    const cards = document.querySelectorAll(
+      "div[class*='jobCardPcContainer'], div[class*='job-card-pc-container']"
+    );
+    if (cards.length > 0) {
+      for (const card of cards) {
+        const linkEl = card.querySelector("a[href*='/job/'], a[href*='/lptjob/'], a[href*='/a/'], a[href]");
+        if (!linkEl) continue;
+        const rawHref = linkEl.getAttribute("href");
+        if (!rawHref || rawHref.startsWith("javascript:")) continue;
+
+        let fullUrl;
+        try {
+          fullUrl = new URL(rawHref, location.origin).href;
+        } catch {
+          continue;
+        }
+        const dedupKey = fullUrl.split("?")[0];
+        if (jobMap.has(dedupKey)) continue;
+
+        const titleEl = card.querySelector("[class*='job-title'], .ellipsis-1") || linkEl;
+        const companyEl = card.querySelector("[class*='company-name'], span.company-name");
+        const salaryEl = card.querySelector("[class*='job-salary'], span[class*='salary']");
+        const areaEl = card.querySelector("[class*='job-dq'], span[class*='dq']");
+
+        jobMap.set(dedupKey, {
+          url: fullUrl,
+          title: (titleEl.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
+          company: companyEl ? companyEl.innerText.replace(/\s+/g, " ").trim() : "",
+          salary: salaryEl ? salaryEl.innerText.replace(/\s+/g, " ").trim() : "",
+          area: areaEl ? areaEl.innerText.replace(/\s+/g, " ").trim() : ""
+        });
+      }
+      return;
+    }
+
+    // 兜底逻辑：扫描所有指向猎聘岗位详情的链接
+    const links = document.querySelectorAll("a[href*='/job/'], a[href*='/lptjob/'], a[href*='/a/']");
+    for (const a of links) {
+      const rawHref = a.getAttribute("href");
+      if (!rawHref) continue;
+      let fullUrl;
+      try {
+        fullUrl = new URL(rawHref, location.origin).href;
+      } catch {
+        continue;
+      }
+      const dedupKey = fullUrl.split("?")[0];
+      if (jobMap.has(dedupKey)) continue;
+      jobMap.set(dedupKey, {
+        url: fullUrl,
+        title: (a.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
+        company: "",
+        salary: "",
+        area: ""
+      });
+    }
+  }
+
+  /**
+   * 猎聘采集逻辑：猎聘搜索页使用 Ant Design 分页（li.ant-pagination-next），
+   * 每页采集完卡片后点击“下一页”继续采集，直至达到 targetCount 或到达末页。
+   */
+  async function handleCollectLiepinJobs(targetCount = 30, waitMs = 1800) {
+    const jobMap = new Map();
+    let stagnantPages = 0;
+    const maxPages = Math.max(Math.ceil(targetCount / 15) + 5, 15);
+
+    for (let pageIdx = 0; pageIdx < maxPages && jobMap.size < targetCount; pageIdx++) {
+      const beforeCount = jobMap.size;
+      window.scrollTo({ top: document.body.scrollHeight * 0.6, behavior: "smooth" });
+      await sleep(500);
+      scanLiepinJobsIntoMap(jobMap);
+
+      if (jobMap.size >= targetCount) break;
+
+      if (jobMap.size <= beforeCount && pageIdx > 0) {
+        stagnantPages += 1;
+        if (stagnantPages >= 2) break;
+      } else {
+        stagnantPages = 0;
+      }
+
+      // 查找可用的 AntD 下一页按钮
+      const nextBtn =
+        document.querySelector("li.ant-pagination-next:not(.ant-pagination-disabled) button.ant-pagination-item-link") ||
+        document.querySelector("li.ant-pagination-next:not(.ant-pagination-disabled)");
+      if (!nextBtn) break;
+
+      nextBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+      nextBtn.click();
+      await sleep(waitMs);
+    }
+
+    const jobs = Array.from(jobMap.values()).slice(0, targetCount);
+    return {
+      ok: true,
+      title: document.title,
+      url: location.href,
+      target: targetCount,
+      count: jobs.length,
+      reached_bottom: jobs.length < targetCount,
+      jobs
+    };
+  }
+
+  /**
    * 动作 2：click（按 @eN 编号点击元素）
    */
   function handleClick(ref) {
@@ -515,11 +630,15 @@
 
   // 注册消息监听器：支持同步指令与异步指令（collect_jobs）
   chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
-    // 异步滚动采集命令需等待 Promise 完成后再调用 sendResponse
+    // 异步采集命令：根据平台自动选择猎聘翻页采集或 Boss 滚动采集
     if (req.cmd === "collect_jobs") {
-      handleCollectJobs(req.target || 50, req.scroll_pixels || 900, req.wait_ms || 1200)
+      const isLiepin = req.platform === "liepin" || location.hostname.includes("liepin.com");
+      const task = isLiepin
+        ? handleCollectLiepinJobs(req.target || 30, req.wait_ms || 1800)
+        : handleCollectJobs(req.target || 50, req.scroll_pixels || 900, req.wait_ms || 1200);
+      task
         .then((res) => sendResponse(res))
-        .catch((err) => sendResponse({ ok: false, error: `滚动采集失败: ${err?.message || err}` }));
+        .catch((err) => sendResponse({ ok: false, error: `岗位采集失败: ${err?.message || err}` }));
       return true;
     }
 
