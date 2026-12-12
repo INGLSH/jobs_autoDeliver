@@ -1,0 +1,553 @@
+/**
+ * content.js —— Chrome 扩展注入网页的脚本
+ *
+ * 运行在浏览器的隔离世界（Isolated World）中：
+ * - 与当前网页共享同一棵 DOM 树，可以实现元素定位、滚动、点击、输入、上传文件与静态快照导出；
+ * - JS 全局作用域与网页隔离，网页脚本无法读取这里的 refMap 等变量，也不需要打开 F12。
+ */
+
+(() => {
+  // 防重复加载守卫：如果 background.js 动态补注入过一次，避免重复注册监听器
+  if (window.__MINI_CHROME_AGENT_LOADED__) return;
+  window.__MINI_CHROME_AGENT_LOADED__ = true;
+
+  // 内存映射表：保存 "@e1" -> 真实 DOM 节点对象，供 click / type 直接取用
+  const refMap = new Map();
+  // 缓存最近一次 observe 扫描得到的元素列表（包含坐标），供 snapshot 导出遮罩使用
+  let lastObservedElements = [];
+
+  /** 异步等待指定毫秒数 */
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /**
+   * 判断一个 DOM 元素在屏幕上是否真的可见
+   * 过滤掉隐藏菜单、宽高为 0 的占位节点
+   */
+  function isElementVisible(el) {
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  /**
+   * 提取元素上最能代表它含义的简短文字
+   * 优先级：可见文本 > aria-label > placeholder > title > value > 父元素 aria-label/title
+   */
+  function getElementLabel(el) {
+    const raw =
+      el.innerText ||
+      el.getAttribute("aria-label") ||
+      el.getAttribute("placeholder") ||
+      el.getAttribute("title") ||
+      el.value ||
+      el.parentElement?.getAttribute("aria-label") ||
+      el.parentElement?.getAttribute("title") ||
+      "";
+    return raw.replace(/\s+/g, " ").trim().slice(0, 50);
+  }
+
+  /**
+   * 动作 1：observe（观察当前页面可交互元素）
+   * limit 默认 200（传入 <= 0 表示不限制数量）。
+   * 特殊处理：保留隐藏的 <input type="file">（如聊天栏“发送图片”按钮内部的文件上传控件），
+   *          如果它本身宽高为 0，则用其可见父容器的坐标供 preview 遮罩定位。
+   */
+  function handleObserve(limit = 200) {
+    refMap.clear();
+
+    const selector = [
+      "a",
+      "button",
+      "input",
+      "textarea",
+      "select",
+      '[role="button"]',
+      '[role="link"]',
+      '[contenteditable="true"]',
+      "div.btn-sendimg",
+      '[aria-label="发送图片"]'
+    ].join(", ");
+
+    const nodes = document.querySelectorAll(selector);
+    const elements = [];
+
+    for (const el of nodes) {
+      if (limit > 0 && elements.length >= limit) break;
+
+      const tag = el.tagName.toLowerCase();
+      const inputType = tag === "input" ? (el.getAttribute("type") || "text").toLowerCase() : "";
+      const isFileInput = tag === "input" && inputType === "file";
+
+      // 除 <input type="file"> 外，其余不可见元素一律跳过
+      if (!isFileInput && !isElementVisible(el)) continue;
+
+      const label = getElementLabel(el);
+
+      // 过滤“既没有文字、又不是输入类控件”的无语义空元素
+      if (!label && !["input", "textarea", "select"].includes(tag) && !el.isContentEditable) {
+        continue;
+      }
+
+      const ref = `@e${elements.length + 1}`;
+      refMap.set(ref, el);
+
+      // 读取元素坐标；如果文件输入框本身隐藏（宽高为 0），则取其父容器坐标
+      let r = el.getBoundingClientRect();
+      if ((r.width === 0 || r.height === 0) && el.parentElement) {
+        r = el.parentElement.getBoundingClientRect();
+      }
+
+      elements.push({
+        ref,
+        tag: inputType ? `${tag}[${inputType}]` : tag,
+        text: label || "(无文字)",
+        href: tag === "a" ? el.getAttribute("href") || "" : "",
+        rect: {
+          left: Math.round(r.left + window.scrollX),
+          top: Math.round(r.top + window.scrollY),
+          width: Math.round(r.width),
+          height: Math.round(r.height)
+        }
+      });
+    }
+
+    lastObservedElements = elements;
+
+    return {
+      ok: true,
+      title: document.title,
+      url: location.href,
+      count: elements.length,
+      elements
+    };
+  }
+
+  /**
+   * 动作 1.5：snapshot（导出离线静态 HTML 快照）
+   * 在内存中克隆 DOM 树，不修改原网页任何节点；移除脚本标签并补充 <base href>。
+   */
+  function handleSnapshot(limit = 200) {
+    if (lastObservedElements.length === 0) {
+      handleObserve(limit);
+    }
+
+    const clone = document.documentElement.cloneNode(true);
+    clone.querySelectorAll('script, noscript, meta[http-equiv="refresh" i]').forEach((node) => {
+      node.remove();
+    });
+
+    let head = clone.querySelector("head");
+    if (!head) {
+      head = document.createElement("head");
+      clone.insertBefore(head, clone.firstChild);
+    }
+    head.querySelectorAll("base").forEach((b) => b.remove());
+    const base = document.createElement("base");
+    base.setAttribute("href", location.href);
+    head.insertBefore(base, head.firstChild);
+
+    return {
+      ok: true,
+      title: document.title,
+      url: location.href,
+      html: "<!DOCTYPE html>\n" + clone.outerHTML,
+      elements: lastObservedElements
+    };
+  }
+
+  /**
+   * 解码 Boss 直聘薪资自定义混淆字体（Private Use Area 码点 U+E031..U+E03A 及 U+E8F0..U+E8F9）
+   * 避免采集到终端/数据库后显示为乱码方块
+   */
+  function decodeBossSalary(raw) {
+    if (!raw) return "";
+    let out = "";
+    for (const ch of raw) {
+      const code = ch.codePointAt(0);
+      if (code >= 0xe031 && code <= 0xe03a) {
+        out += String(code - 0xe031);
+      } else if (code >= 0xe8f0 && code <= 0xe8f9) {
+        out += String(code - 0xe8f0);
+      } else if (code >= 0xe000 && code <= 0xf8ff) {
+        // 丢弃其他无法直接渲染的私有区占位字符
+      } else {
+        out += ch;
+      }
+    }
+    return out.replace(/\s+/g, " ").trim();
+  }
+
+  /**
+   * 从当前 DOM 中提取已加载的岗位卡片信息，按详情页 URL 去重写入 Map
+   */
+  function scanJobsIntoMap(jobMap) {
+    // 优先匹配 BOSS 直聘岗位卡片（参考 Get_jobs Locators.java）
+    const cards = document.querySelectorAll("li.job-card-box, li.job-card-wrapper");
+    if (cards.length > 0) {
+      for (const card of cards) {
+        const linkEl = card.querySelector('a.job-name, a[href*="/job_detail/"]');
+        if (!linkEl) continue;
+        const rawHref = linkEl.getAttribute("href");
+        if (!rawHref) continue;
+
+        let fullUrl;
+        try {
+          fullUrl = new URL(rawHref, location.origin).href;
+        } catch {
+          continue;
+        }
+        // 去掉 URL 查询参数中的临时跟踪字段做稳定去重键（保留核心路径 /job_detail/xxx.html）
+        const dedupKey = fullUrl.split("?")[0];
+        if (jobMap.has(dedupKey)) continue;
+
+        const jobName = (linkEl.innerText || "").replace(/\s+/g, " ").trim();
+        const companyEl = card.querySelector("span.boss-name, .company-name a, .company-name");
+        const salaryEl = card.querySelector("span.job-salary, span.salary");
+        const areaEl = card.querySelector("span.company-location, .job-area");
+
+        jobMap.set(dedupKey, {
+          url: fullUrl,
+          title: jobName || "(未命名岗位)",
+          company: companyEl ? companyEl.innerText.replace(/\s+/g, " ").trim() : "",
+          salary: salaryEl ? decodeBossSalary(salaryEl.innerText) : "",
+          area: areaEl ? areaEl.innerText.replace(/\s+/g, " ").trim() : ""
+        });
+      }
+      return;
+    }
+
+    // 兜底逻辑：直接扫描页面上所有指向 /job_detail/ 的链接
+    const links = document.querySelectorAll('a[href*="/job_detail/"]');
+    for (const a of links) {
+      const rawHref = a.getAttribute("href");
+      if (!rawHref) continue;
+      let fullUrl;
+      try {
+        fullUrl = new URL(rawHref, location.origin).href;
+      } catch {
+        continue;
+      }
+      const dedupKey = fullUrl.split("?")[0];
+      if (jobMap.has(dedupKey)) continue;
+      jobMap.set(dedupKey, {
+        url: fullUrl,
+        title: (a.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
+        company: "",
+        salary: "",
+        area: ""
+      });
+    }
+  }
+
+  /**
+   * 动作 1.8：collect_jobs（对应终端命令 observe -n 50）
+   * 通过 window.scrollBy 向下滚动页面，边滚边去重采集岗位；
+   * 达到 targetCount 立即停止，或连续 3 次滚动无位移且无新岗位时判定触底并停止。
+   */
+  async function handleCollectJobs(targetCount = 50, scrollPixels = 900, waitMs = 1200) {
+    const jobMap = new Map();
+    let stagnantRounds = 0; // 连续未增长的轮数（达到 3 轮认为已触底）
+    const maxRounds = Math.max(targetCount * 3, 60); // 防止极端页面死循环
+
+    scanJobsIntoMap(jobMap);
+
+    for (let round = 0; round < maxRounds && jobMap.size < targetCount; round++) {
+      const beforeY = window.scrollY;
+      const beforeHeight = document.documentElement.scrollHeight;
+      const beforeCount = jobMap.size;
+
+      // 使用 window.scrollBy 滚动页面（与终端 scroll 命令方式一致）
+      window.scrollBy({ top: scrollPixels, behavior: "smooth" });
+      await sleep(waitMs);
+
+      scanJobsIntoMap(jobMap);
+
+      const afterY = window.scrollY;
+      const afterHeight = document.documentElement.scrollHeight;
+      const afterCount = jobMap.size;
+
+      // 判断是否既没有新岗位、页面也无法继续向下滚动
+      const noNewJobs = afterCount <= beforeCount;
+      const cannotScrollMore =
+        Math.abs(afterY - beforeY) < 5 && afterHeight <= beforeHeight;
+
+      if (noNewJobs && cannotScrollMore) {
+        stagnantRounds += 1;
+        if (stagnantRounds >= 3) {
+          break; // 连续 3 次触底无新增，停止滚动
+        }
+      } else {
+        stagnantRounds = 0;
+      }
+    }
+
+    const jobs = Array.from(jobMap.values()).slice(0, targetCount);
+    return {
+      ok: true,
+      title: document.title,
+      url: location.href,
+      target: targetCount,
+      count: jobs.length,
+      reached_bottom: jobs.length < targetCount,
+      jobs
+    };
+  }
+
+  /**
+   * 动作 2：click（按 @eN 编号点击元素）
+   */
+  function handleClick(ref) {
+    const el = refMap.get(ref);
+    if (!el) {
+      return { ok: false, error: `找不到编号 ${ref}，请先执行 observe 重新扫描页面。` };
+    }
+    if (!el.isConnected) {
+      return { ok: false, error: `元素 ${ref} 已从页面消失（可能页面刷新了），请重新 observe。` };
+    }
+
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.focus();
+    el.click();
+
+    return {
+      ok: true,
+      message: `已点击 ${ref} (${getElementLabel(el) || el.tagName.toLowerCase()})`
+    };
+  }
+
+  /**
+   * 动作 3：type（按 @eN 编号输入文字，兼容 React / Vue 受控输入框和 contenteditable）
+   */
+  function setElementText(el, text) {
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.focus();
+
+    if (el.isContentEditable) {
+      el.textContent = text;
+    } else if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+      const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const nativeSetter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (nativeSetter) {
+        nativeSetter.call(el, text);
+      } else {
+        el.value = text;
+      }
+    } else {
+      return false;
+    }
+
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  }
+
+  function handleType(ref, text = "") {
+    const el = refMap.get(ref);
+    if (!el) {
+      return { ok: false, error: `找不到编号 ${ref}，请先执行 observe 重新扫描页面。` };
+    }
+    if (!setElementText(el, text)) {
+      return { ok: false, error: `${ref} (${el.tagName}) 不是输入框，无法输入文字。` };
+    }
+    return { ok: true, message: `已在 ${ref} 输入内容（长度 ${text.length}）` };
+  }
+
+  /**
+   * 动作 4：read（读取页面可见正文）
+   */
+  function handleRead(maxChars = 1500) {
+    const text = (document.body?.innerText || "").replace(/\n{3,}/g, "\n\n").trim();
+    return {
+      ok: true,
+      title: document.title,
+      url: location.href,
+      text: text.slice(0, maxChars),
+      truncated: text.length > maxChars
+    };
+  }
+
+  /**
+   * 动作 5：scroll（滚动页面）
+   */
+  function handleScroll(direction = "down", pixels = 600) {
+    const delta = direction === "up" ? -Math.abs(pixels) : Math.abs(pixels);
+    window.scrollBy({ top: delta, behavior: "smooth" });
+    return { ok: true, message: `已向${direction === "up" ? "上" : "下"}滚动 ${Math.abs(delta)} 像素` };
+  }
+
+  /**
+   * 动作 6：upload_image（通过 DataTransfer 给隐藏的 <input type="file"> 写入本地图片并触发上传）
+   * 参考 Get_jobs 项目 Boss.java 中的定位器，不要求控件可见，只要已挂载在 DOM 中即可。
+   */
+  function findImageFileInput() {
+    const selectors = [
+      "div.btn-sendimg[aria-label='发送图片'] input[type='file']",
+      "div[aria-label='发送图片'].btn-sendimg input[type='file']",
+      "[aria-label='发送图片'] input[type='file']",
+      "input[type='file'][accept*='image/gif'][accept*='image/jpeg']",
+      "input[type='file'][accept*='image']",
+      "input[type='file']"
+    ];
+
+    // 先在主文档查找，再检查同源 iframe
+    const docs = [document];
+    document.querySelectorAll("iframe").forEach((frame) => {
+      try {
+        if (frame.contentDocument) docs.push(frame.contentDocument);
+      } catch {
+        // 跨域 iframe 无权访问，直接忽略
+      }
+    });
+
+    for (const doc of docs) {
+      for (const sel of selectors) {
+        const el = doc.querySelector(sel);
+        if (el) return el;
+      }
+    }
+    return null;
+  }
+
+  function handleUploadImage(base64Data, filename = "resume.png", mimeType = "image/png") {
+    const inputEl = findImageFileInput();
+    if (!inputEl) {
+      return {
+        ok: false,
+        not_found: true,
+        error: "当前页面未找到图片上传控件（<input type='file'>），可能处于不含发图按钮的简化打招呼层。"
+      };
+    }
+
+    // 把 Python 传来的 Base64 字符串解码成二进制字节数组
+    const binaryStr = atob(base64Data);
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+      bytes[i] = binaryStr.charCodeAt(i);
+    }
+
+    // 用 DataTransfer 构造标准 FileList 并赋值给 input.files，再派发 change 事件触发网页上传逻辑
+    const file = new File([bytes], filename, { type: mimeType });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    inputEl.files = dt.files;
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+
+    return { ok: true, message: `已将图片 ${filename} 写入上传控件并触发发送` };
+  }
+
+  /**
+   * 动作 7：按 CSS 选择器（及可选文本过滤）检查、点击或输入元素
+   * 用于自动化流程中稳定检测特定元素（如“立即沟通/继续沟通”、聊天输入框、关闭简化层按钮）
+   */
+  function findBySelector(selector, textContains = "", requireVisible = true) {
+    const nodes = document.querySelectorAll(selector);
+    for (const el of nodes) {
+      if (requireVisible && !isElementVisible(el)) continue;
+      const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (textContains && !text.includes(textContains)) continue;
+      return { el, text };
+    }
+    return null;
+  }
+
+  function handleQuerySelector(req) {
+    const found = findBySelector(req.selector, req.text_contains || "", req.require_visible !== false);
+    if (!found) {
+      return { ok: true, found: false, url: location.href, title: document.title };
+    }
+
+    if (req.action === "click") {
+      found.el.scrollIntoView({ behavior: "smooth", block: "center" });
+      found.el.focus();
+      found.el.click();
+    } else if (req.action === "type") {
+      setElementText(found.el, req.text || "");
+    }
+
+    return {
+      ok: true,
+      found: true,
+      text: found.text.slice(0, 80),
+      url: location.href,
+      title: document.title
+    };
+  }
+
+  /**
+   * 动作 8：在页面顶部显示/移除醒目的验证提醒横幅
+   * 当流程检测到预期元素缺失（判定为风控验证）时调用，验证通过后自动移除
+   */
+  function handleBanner(show = true, message = "检测到风控验证或页面异常，请手动完成验证，完成后脚本会自动继续。") {
+    const BANNER_ID = "__mini_agent_alert_banner__";
+    const existing = document.getElementById(BANNER_ID);
+    if (!show) {
+      if (existing) existing.remove();
+      return { ok: true };
+    }
+    if (existing) {
+      existing.textContent = message;
+      return { ok: true };
+    }
+    const bar = document.createElement("div");
+    bar.id = BANNER_ID;
+    bar.textContent = message;
+    Object.assign(bar.style, {
+      position: "fixed",
+      top: "0",
+      left: "0",
+      width: "100%",
+      padding: "12px 16px",
+      background: "#dc2626",
+      color: "#ffffff",
+      fontSize: "15px",
+      fontWeight: "700",
+      textAlign: "center",
+      zIndex: "2147483647",
+      boxShadow: "0 2px 10px rgba(0,0,0,0.35)"
+    });
+    document.documentElement.appendChild(bar);
+    return { ok: true };
+  }
+
+  // 注册消息监听器：支持同步指令与异步指令（collect_jobs）
+  chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
+    // 异步滚动采集命令需等待 Promise 完成后再调用 sendResponse
+    if (req.cmd === "collect_jobs") {
+      handleCollectJobs(req.target || 50, req.scroll_pixels || 900, req.wait_ms || 1200)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: `滚动采集失败: ${err?.message || err}` }));
+      return true;
+    }
+
+    try {
+      if (req.cmd === "observe") {
+        sendResponse(handleObserve(req.limit ?? 200));
+      } else if (req.cmd === "snapshot") {
+        sendResponse(handleSnapshot(req.limit ?? 200));
+      } else if (req.cmd === "click") {
+        sendResponse(handleClick(req.ref));
+      } else if (req.cmd === "type") {
+        sendResponse(handleType(req.ref, req.text || ""));
+      } else if (req.cmd === "read") {
+        sendResponse(handleRead(req.max_chars || 1500));
+      } else if (req.cmd === "scroll") {
+        sendResponse(handleScroll(req.direction || "down", req.pixels || 600));
+      } else if (req.cmd === "upload_image") {
+        sendResponse(handleUploadImage(req.base64 || "", req.filename || "resume.png", req.mime_type || "image/png"));
+      } else if (req.cmd === "query_selector") {
+        sendResponse(handleQuerySelector(req));
+      } else if (req.cmd === "banner") {
+        sendResponse(handleBanner(req.show !== false, req.message));
+      } else {
+        sendResponse({ ok: false, error: `未知指令: ${req.cmd}` });
+      }
+    } catch (err) {
+      sendResponse({ ok: false, error: `页面执行出错: ${err?.message || err}` });
+    }
+    return true;
+  });
+})();

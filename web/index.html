@@ -1,0 +1,1515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Boss直聘自动投递</title>
+  <style>
+    :root {
+      --color-primary: #0D9488;
+      --color-primary-hover: #0F766E;
+      --color-primary-soft: #F0FDFA;
+      --color-primary-border: #99F6E4;
+      --color-bg: #F4F7F9;
+      --color-card: #FFFFFF;
+      --color-subtle: #F8FAFC;
+      --color-border: #E2E8F0;
+      --color-border-strong: #CBD5E1;
+      --color-text: #0F172A;
+      --color-muted: #64748B;
+      --color-ok: #059669;
+      --color-ok-soft: #ECFDF5;
+      --color-warn: #D97706;
+      --color-warn-soft: #FFFBEB;
+      --color-danger: #DC2626;
+      --color-danger-soft: #FEF2F2;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 12px;
+      --transition: 160ms ease;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--color-bg);
+      color: var(--color-text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--color-card);
+      border-bottom: 1px solid var(--color-border);
+    }
+    .header-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .brand-title-wrap { display: flex; align-items: center; gap: 10px; }
+    .nav-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px;
+      background: var(--color-subtle);
+      border: 1px solid var(--color-border);
+      border-radius: 8px;
+    }
+    .nav-tab {
+      border: none;
+      background: transparent;
+      color: var(--color-muted);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background var(--transition), color var(--transition);
+    }
+    .nav-tab:hover { color: var(--color-text); }
+    .nav-tab.active {
+      background: var(--color-card);
+      color: var(--color-primary-hover);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+    .nav-badge {
+      font-size: 11px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--color-primary-soft);
+      color: var(--color-primary-hover);
+      border: 1px solid var(--color-primary-border);
+    }
+    .brand-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--color-primary);
+      color: #FFFFFF;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--color-subtle);
+      border: 1px solid var(--color-border);
+      color: var(--color-muted);
+    }
+    .status-pill.is-ok { background: var(--color-ok-soft); border-color: #A7F3D0; color: #065F46; }
+    .status-pill.is-warn { background: var(--color-warn-soft); border-color: #FDE68A; color: #92400E; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: #94A3B8; }
+    .status-pill.is-ok .dot { background: var(--color-ok); }
+    .status-pill.is-warn .dot { background: var(--color-warn); }
+    .divider-v { width: 1px; height: 20px; background: var(--color-border); margin: 0 2px; }
+
+    .main { max-width: 1280px; margin: 0 auto; padding: 18px 20px 32px; }
+
+    .banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 14px;
+      border-radius: var(--radius-md);
+      margin-bottom: 14px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .banner.show { display: flex; }
+    .banner-danger { background: var(--color-danger-soft); border: 1px solid #FECACA; color: #991B1B; }
+    .banner-warn { background: var(--color-warn-soft); border: 1px solid #FDE68A; color: #92400E; }
+    .banner-body { display: flex; align-items: center; gap: 8px; }
+    .banner-close {
+      border: none;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      padding: 4px;
+      border-radius: 4px;
+      display: inline-flex;
+      opacity: 0.75;
+    }
+    .banner-close:hover { opacity: 1; background: rgba(0, 0, 0, 0.05); }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.22fr) minmax(350px, 0.78fr);
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 980px) { .workspace { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+    }
+    .card + .card { margin-top: 14px; }
+    .sticky-col { position: sticky; top: 72px; }
+    @media (max-width: 980px) { .sticky-col { position: static; } }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--color-border);
+    }
+    .section-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .section-title svg { color: var(--color-primary); }
+
+    .field { margin-bottom: 15px; }
+    .field:last-child { margin-bottom: 0; }
+    .field-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 7px;
+      gap: 8px;
+    }
+    .field-label {
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .count-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--color-primary-soft);
+      color: var(--color-primary-hover);
+      border: 1px solid var(--color-primary-border);
+    }
+    .link-btn {
+      border: none;
+      background: transparent;
+      color: var(--color-muted);
+      font-size: 12px;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 4px;
+      transition: color var(--transition), background var(--transition);
+    }
+    .link-btn:hover { color: var(--color-primary); background: var(--color-primary-soft); }
+
+    input[type="text"], input[type="number"], textarea {
+      width: 100%;
+      padding: 8px 11px;
+      background: var(--color-subtle);
+      color: var(--color-text);
+      border: 1px solid var(--color-border-strong);
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      font-family: inherit;
+      transition: border-color var(--transition), background var(--transition);
+    }
+    input[type="text"]:hover, input[type="number"]:hover, textarea:hover { border-color: #94A3B8; }
+    input[type="text"]:focus, input[type="number"]:focus, textarea:focus {
+      outline: none;
+      background: #FFFFFF;
+      border-color: var(--color-primary);
+      box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.14);
+    }
+    textarea { resize: vertical; min-height: 76px; }
+
+    .row-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    @media (max-width: 680px) { .row-3 { grid-template-columns: 1fr; } }
+
+    /* 待投岗位视图 */
+    .view-hidden { display: none !important; }
+    .pending-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .pending-filters {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+    }
+    .pending-filters select, .pending-filters input {
+      width: auto;
+      min-width: 150px;
+      padding: 7px 10px;
+      background: var(--color-card);
+      color: var(--color-text);
+      border: 1px solid var(--color-border-strong);
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+    }
+    .city-card {
+      background: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      margin-bottom: 14px;
+      overflow: hidden;
+    }
+    .city-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      background: var(--color-subtle);
+      border-bottom: 1px solid var(--color-border);
+    }
+    .city-card-title {
+      font-size: 15px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .kw-section {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--color-border);
+    }
+    .kw-section:last-child { border-bottom: none; }
+    .kw-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .kw-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #0F766E;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .job-list { display: flex; flex-direction: column; gap: 6px; }
+    .job-row {
+      display: grid;
+      grid-template-columns: minmax(180px, 1.4fr) minmax(140px, 1fr) minmax(90px, 0.6fr) auto;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--color-subtle);
+      border: 1px solid var(--color-border);
+      transition: border-color var(--transition), background var(--transition);
+    }
+    .job-row:hover { border-color: var(--color-primary-border); background: #FFFFFF; }
+    @media (max-width: 720px) {
+      .job-row { grid-template-columns: 1fr auto; gap: 4px 10px; }
+    }
+    .job-title {
+      font-weight: 600;
+      color: var(--color-text);
+      text-decoration: none;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .job-title:hover { color: var(--color-primary); text-decoration: underline; }
+    .job-company {
+      color: var(--color-muted);
+      font-size: 13px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .job-salary {
+      font-weight: 700;
+      color: #EA580C;
+      font-size: 13px;
+      text-align: right;
+      white-space: nowrap;
+    }
+    .job-del {
+      border: none;
+      background: transparent;
+      color: #94A3B8;
+      cursor: pointer;
+      padding: 4px 6px;
+      border-radius: 4px;
+      font-size: 14px;
+      line-height: 1;
+    }
+    .job-del:hover { color: var(--color-danger); background: var(--color-danger-soft); }
+    .empty-state {
+      text-align: center;
+      padding: 48px 20px;
+      background: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      color: var(--color-muted);
+    }
+
+    .inline-input { display: flex; gap: 8px; align-items: center; }
+    .inline-input input { flex: 1; }
+
+    .add-city-bar {
+      display: grid;
+      grid-template-columns: 1fr 1.2fr auto;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    @media (max-width: 560px) { .add-city-bar { grid-template-columns: 1fr; } }
+
+    .chip-group { display: flex; flex-wrap: wrap; gap: 7px; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--color-subtle);
+      border: 1px solid var(--color-border);
+      color: var(--color-text);
+      font-size: 12.5px;
+      cursor: pointer;
+      user-select: none;
+      transition: background var(--transition), border-color var(--transition), color var(--transition);
+    }
+    .chip:hover { border-color: #94A3B8; background: #FFFFFF; }
+    .chip input {
+      margin: 0;
+      accent-color: var(--color-primary);
+      cursor: pointer;
+      width: 14px;
+      height: 14px;
+    }
+    .chip:has(input:checked) {
+      background: var(--color-primary-soft);
+      border-color: var(--color-primary);
+      color: #115E59;
+      font-weight: 600;
+    }
+    .chip-del {
+      border: none;
+      background: transparent;
+      color: #94A3B8;
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 13px;
+      line-height: 1;
+      border-radius: 3px;
+    }
+    .chip-del:hover { color: var(--color-danger); background: var(--color-danger-soft); }
+
+    .sub-input { margin-top: 8px; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--color-border-strong);
+      background: #FFFFFF;
+      color: var(--color-text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background var(--transition), border-color var(--transition), color var(--transition);
+    }
+    .btn:hover:not(:disabled) { background: var(--color-subtle); border-color: #94A3B8; }
+    .btn:focus-visible, .link-btn:focus-visible, .chip:focus-within {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 2px;
+    }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+    .btn-primary { background: var(--color-primary); border-color: var(--color-primary); color: #FFFFFF; }
+    .btn-primary:hover:not(:disabled) { background: var(--color-primary-hover); border-color: var(--color-primary-hover); }
+    .btn-secondary { background: var(--color-primary-soft); border-color: var(--color-primary-border); color: #115E59; }
+    .btn-secondary:hover:not(:disabled) { background: #CCFBF1; border-color: var(--color-primary); }
+    .btn-warn { background: var(--color-warn-soft); border-color: #FCD34D; color: #92400E; }
+    .btn-warn:hover:not(:disabled) { background: #FEF3C7; border-color: var(--color-warn); }
+    .btn-danger { background: var(--color-danger); border-color: var(--color-danger); color: #FFFFFF; }
+    .btn-danger:hover:not(:disabled) { background: #B91C1C; border-color: #B91C1C; }
+    .btn-saved { background: var(--color-ok-soft); border-color: #6EE7B7; color: #065F46; }
+
+    .url-box {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--color-subtle);
+      border: 1px dashed var(--color-border-strong);
+      font-family: Consolas, Monaco, monospace;
+      font-size: 12px;
+      color: #0F766E;
+      word-break: break-all;
+    }
+
+    .form-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--color-border);
+    }
+    .save-meta { font-size: 12px; color: var(--color-muted); }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
+    .kpi {
+      padding: 11px 8px;
+      border-radius: var(--radius-md);
+      background: var(--color-subtle);
+      border: 1px solid var(--color-border);
+      text-align: center;
+    }
+    .kpi-val {
+      font-size: 21px;
+      font-weight: 700;
+      color: var(--color-primary);
+      line-height: 1.2;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-lbl { font-size: 12px; color: var(--color-muted); margin-top: 3px; }
+
+    .action-stack { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+    .action-stack .full-row { grid-column: 1 / -1; }
+
+    .task-strip {
+      font-size: 12px;
+      color: var(--color-muted);
+      padding: 6px 10px;
+      background: var(--color-subtle);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-sm);
+      margin-bottom: 10px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 城市采集进度区块 */
+    .city-progress-box {
+      display: none;
+      margin-bottom: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      background: var(--color-primary-soft);
+      border: 1px solid var(--color-primary-border);
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: #134E4A;
+      max-height: 190px;
+      overflow-y: auto;
+    }
+    .city-progress-box.show { display: block; }
+    .cp-block + .cp-block {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--color-primary-border);
+    }
+    .cp-head { font-weight: 700; }
+    .cp-kw { padding-left: 10px; color: #0F766E; }
+    .cp-foot { font-weight: 600; color: #065F46; }
+
+    .log-panel {
+      height: 360px;
+      overflow-y: auto;
+      background: #0F172A;
+      color: #E2E8F0;
+      border-radius: var(--radius-md);
+      padding: 12px;
+      font-family: Consolas, Monaco, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .log-line { margin-bottom: 4px; word-break: break-all; }
+    .log-info { color: #CBD5E1; }
+    .log-ok { color: #34D399; }
+    .log-warn { color: #FBBF24; }
+    .log-error { color: #F87171; }
+
+    .toast-wrap {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 14px;
+      border-radius: var(--radius-md);
+      background: #0F172A;
+      color: #F8FAFC;
+      font-size: 13px;
+      font-weight: 500;
+      border: 1px solid #334155;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 180ms ease, transform 180ms ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.ok { border-left: 3px solid #10B981; }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-title-wrap">
+          <span class="brand-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="7" width="20" height="14" rx="2"></rect>
+              <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"></path>
+              <path d="M2 13h20"></path>
+            </svg>
+          </span>
+          <h1>Boss直聘自动投递</h1>
+        </div>
+        <nav class="nav-tabs" aria-label="主导航">
+          <button id="tabConsole" type="button" class="nav-tab active" onclick="switchView('console')">控制台</button>
+          <button id="tabPending" type="button" class="nav-tab" onclick="switchView('pending')">
+            待投岗位 <span id="navPendingCount" class="nav-badge">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="toolbar">
+        <span id="connPill" class="status-pill"><span class="dot"></span><span id="connText">扩展未连接</span></span>
+        <span id="phasePill" class="status-pill"><span class="dot"></span><span id="phaseText">空闲</span></span>
+        <span class="divider-v" aria-hidden="true"></span>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="launchBrowser('edge')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+          启动 Edge
+        </button>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="launchBrowser('chrome')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+          启动 Chrome
+        </button>
+        <button type="button" class="btn btn-sm" onclick="copyExtDir()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+          复制扩展路径
+        </button>
+        <button type="button" class="btn btn-sm" onclick="openExtFolder()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+          扩展目录
+        </button>
+        <button id="btnShutdown" type="button" class="btn btn-sm" onclick="shutdownApp()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>
+          退出程序
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+    <div id="verifyBanner" class="banner banner-warn" role="alert">
+      <div class="banner-body">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+        <span id="verifyBannerText"></span>
+      </div>
+    </div>
+
+    <div id="errorBanner" class="banner banner-danger" role="alert">
+      <div class="banner-body">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+        <span id="errorBannerText"></span>
+      </div>
+      <button type="button" class="banner-close" aria-label="关闭错误提示" onclick="hideError()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+      </button>
+    </div>
+
+    <div id="viewConsole" class="workspace">
+      <div>
+        <section class="card">
+          <div class="section-head">
+            <h2 class="section-title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+              搜索条件
+            </h2>
+          </div>
+
+          <div class="field">
+            <div class="field-head">
+              <label class="field-label" for="keywords">岗位关键词（中/英文逗号分隔）</label>
+            </div>
+            <input id="keywords" type="text" placeholder="如：agent开发, 软件测试，Python后端" oninput="updateUrlPreview()" />
+          </div>
+
+          <div class="row-3">
+            <div class="field">
+              <div class="field-head"><label class="field-label" for="perKeywordCount">每组采集上限</label></div>
+              <input id="perKeywordCount" type="number" min="1" max="500" value="30" />
+            </div>
+            <div class="field">
+              <div class="field-head"><label class="field-label" for="dailyLimit">每日投递上限</label></div>
+              <input id="dailyLimit" type="number" min="0" max="1000" value="150" />
+            </div>
+            <div class="field">
+              <div class="field-head"><label class="field-label" for="intervalSecs">投递间隔（秒）</label></div>
+              <input id="intervalSecs" type="number" min="1" max="60" value="2" />
+            </div>
+          </div>
+
+          <!-- 城市多选 + 自定义添加 -->
+          <div class="field">
+            <div class="field-head">
+              <span class="field-label">城市 <span id="cityCountTag" class="count-tag">不限</span></span>
+              <button type="button" class="link-btn" onclick="clearGroup('#cityGroup')">清空</button>
+            </div>
+            <div class="chip-group" id="cityGroup"></div>
+            <div class="add-city-bar">
+              <input id="newCityName" type="text" placeholder="自定义城市名（如 常州）" />
+              <input id="newCityCode" type="text" placeholder="城市代码（如 101191100）" />
+              <button type="button" class="btn btn-secondary" onclick="addCustomCity()">添加城市</button>
+            </div>
+          </div>
+
+          <!-- 求职类型 -->
+          <div class="field">
+            <div class="field-head"><span class="field-label">求职类型</span></div>
+            <div class="chip-group">
+              <label class="chip"><input type="radio" name="jobType" value="" onchange="updateUrlPreview()" /> 不限</label>
+              <label class="chip"><input type="radio" name="jobType" value="1901" onchange="updateUrlPreview()" /> 全职</label>
+              <label class="chip"><input type="radio" name="jobType" value="1902" onchange="updateUrlPreview()" /> 实习</label>
+              <label class="chip"><input type="radio" name="jobType" value="1903" onchange="updateUrlPreview()" /> 兼职</label>
+            </div>
+          </div>
+
+          <!-- 学历要求多选 -->
+          <div class="field">
+            <div class="field-head">
+              <span class="field-label">学历要求 <span id="degreeCountTag" class="count-tag">不限</span></span>
+              <button type="button" class="link-btn" onclick="clearGroup('#degreeGroup')">清空</button>
+            </div>
+            <div class="chip-group" id="degreeGroup">
+              <label class="chip"><input type="checkbox" value="202" onchange="updateUrlPreview()" /> 大专</label>
+              <label class="chip"><input type="checkbox" value="203" onchange="updateUrlPreview()" /> 本科</label>
+              <label class="chip"><input type="checkbox" value="204" onchange="updateUrlPreview()" /> 硕士</label>
+              <label class="chip"><input type="checkbox" value="205" onchange="updateUrlPreview()" /> 博士</label>
+              <label class="chip"><input type="checkbox" value="206" onchange="updateUrlPreview()" /> 高中</label>
+              <label class="chip"><input type="checkbox" value="208" onchange="updateUrlPreview()" /> 中专/中技</label>
+              <label class="chip"><input type="checkbox" value="209" onchange="updateUrlPreview()" /> 初中及以下</label>
+            </div>
+          </div>
+
+          <!-- 职位类型多选 -->
+          <div class="field">
+            <div class="field-head">
+              <span class="field-label">职位类型 <span id="posCountTag" class="count-tag">不限</span></span>
+              <button type="button" class="link-btn" onclick="clearGroup('#posGroup', 'positionCustom')">清空</button>
+            </div>
+            <div class="chip-group" id="posGroup">
+              <label class="chip"><input type="checkbox" value="100109" onchange="updateUrlPreview()" /> Python</label>
+              <label class="chip"><input type="checkbox" value="100301" onchange="updateUrlPreview()" /> 测试工程师</label>
+              <label class="chip"><input type="checkbox" value="100101" onchange="updateUrlPreview()" /> Java</label>
+              <label class="chip"><input type="checkbox" value="100102" onchange="updateUrlPreview()" /> C++</label>
+              <label class="chip"><input type="checkbox" value="100116" onchange="updateUrlPreview()" /> Go</label>
+              <label class="chip"><input type="checkbox" value="100901" onchange="updateUrlPreview()" /> 前端开发</label>
+              <label class="chip"><input type="checkbox" value="100123" onchange="updateUrlPreview()" /> 全栈工程师</label>
+              <label class="chip"><input type="checkbox" value="101301" onchange="updateUrlPreview()" /> 算法工程师</label>
+              <label class="chip"><input type="checkbox" value="101310" onchange="updateUrlPreview()" /> 人工智能</label>
+              <label class="chip"><input type="checkbox" value="100401" onchange="updateUrlPreview()" /> 运维</label>
+              <label class="chip"><input type="checkbox" value="110101" onchange="updateUrlPreview()" /> 产品经理</label>
+            </div>
+            <input id="positionCustom" class="sub-input" type="text" placeholder="自定义补充职位编码（逗号分隔，如 100109,100301）" oninput="updateUrlPreview()" />
+          </div>
+
+          <div class="field">
+            <div class="field-head"><span class="field-label">搜索 URL 预览</span></div>
+            <div id="urlPreview" class="url-box"></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="section-head">
+            <h2 class="section-title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+              沟通与简历
+            </h2>
+          </div>
+
+          <div class="field">
+            <div class="field-head"><label class="field-label" for="greeting">打招呼内容</label></div>
+            <textarea id="greeting" placeholder="输入发送给 HR 的打招呼话术"></textarea>
+          </div>
+
+          <div class="field">
+            <div class="field-head"><label class="field-label" for="imagePath">图片简历（可选）</label></div>
+            <div class="inline-input">
+              <input id="imagePath" type="text" placeholder="留空则只发文字；可点击右侧选择图片文件" />
+              <button type="button" class="btn" onclick="document.getElementById('resumeFileInput').click()">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                选择图片
+              </button>
+              <input id="resumeFileInput" type="file" accept="image/*" style="display:none;" onchange="uploadResumeFile(this)" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="chip">
+              <input id="backgroundTab" type="checkbox" checked />
+              后台静默单标签页投递（仅遇风控验证时置顶提醒）
+            </label>
+          </div>
+
+          <div class="form-footer">
+            <span id="saveMeta" class="save-meta">配置与岗位去重数据均保存在程序同目录 SQLite 数据库中</span>
+            <button id="btnSave" type="button" class="btn btn-primary" onclick="saveConfig()">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
+              <span id="btnSaveText">保存配置</span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <aside class="sticky-col">
+        <section class="card">
+          <div class="section-head">
+            <h2 class="section-title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+              执行与进度
+            </h2>
+            <button id="btnClearDelivered" type="button" class="link-btn" onclick="clearDelivered()">清空去重</button>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi">
+              <div id="statQueue" class="kpi-val">0</div>
+              <div class="kpi-lbl">待投递队列</div>
+            </div>
+            <div class="kpi">
+              <div id="statToday" class="kpi-val">0/150</div>
+              <div class="kpi-lbl">今日已投递</div>
+            </div>
+            <div class="kpi">
+              <div id="statTotal" class="kpi-val">0</div>
+              <div class="kpi-lbl">历史已投递</div>
+            </div>
+          </div>
+
+          <div class="action-stack">
+            <button id="btnFull" type="button" class="btn btn-primary full-row" onclick="startTask('full')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+              一键全自动（采集 + 投递）
+            </button>
+            <button id="btnCollect" type="button" class="btn btn-secondary" onclick="startTask('collect')">仅采集岗位</button>
+            <button id="btnDeliver" type="button" class="btn btn-secondary" onclick="startTask('deliver')">仅投递队列</button>
+            <button id="btnPause" type="button" class="btn btn-warn" onclick="togglePause()" disabled>暂停任务</button>
+            <button id="btnStop" type="button" class="btn btn-danger" onclick="stopTask()" disabled>停止任务</button>
+          </div>
+
+          <div id="currentTask" class="task-strip">当前状态：等待启动</div>
+          <div id="cityProgressBox" class="city-progress-box"></div>
+          <div id="logBox" class="log-panel" aria-live="polite"></div>
+        </section>
+      </aside>
+    </div>
+
+    <!-- 待投岗位管理视图 -->
+    <section id="viewPending" class="view-hidden">
+      <div class="pending-toolbar">
+        <div class="pending-filters">
+          <select id="filterCity" onchange="renderPendingJobs()">
+            <option value="">全部城市</option>
+          </select>
+          <select id="filterKeyword" onchange="renderPendingJobs()">
+            <option value="">全部关键词</option>
+          </select>
+          <input id="filterSearch" type="text" placeholder="搜索岗位名称或公司…" oninput="renderPendingJobs()" />
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm" onclick="loadPendingJobs()">刷新列表</button>
+          <button type="button" class="btn btn-sm btn-primary" onclick="switchView('console'); startTask('deliver');">开始投递队列</button>
+        </div>
+      </div>
+      <div id="pendingContainer"></div>
+    </section>
+  </main>
+
+  <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
+
+  <script>
+    const BUILTIN_CITIES = [
+      { name: "全国", code: "100010000" },
+      { name: "南京", code: "101190100" },
+      { name: "上海", code: "101020100" },
+      { name: "北京", code: "101010100" },
+      { name: "杭州", code: "101210100" },
+      { name: "苏州", code: "101190400" },
+      { name: "深圳", code: "101280600" },
+      { name: "广州", code: "101280100" },
+      { name: "成都", code: "101270100" },
+      { name: "武汉", code: "101200100" },
+      { name: "西安", code: "101110100" },
+      { name: "合肥", code: "101220100" },
+      { name: "长沙", code: "101250100" },
+      { name: "重庆", code: "101040100" },
+      { name: "天津", code: "101030100" },
+      { name: "无锡", code: "101190200" },
+      { name: "宁波", code: "101210400" },
+      { name: "厦门", code: "101230200" },
+      { name: "济南", code: "101120100" },
+      { name: "青岛", code: "101120200" },
+      { name: "郑州", code: "101180100" }
+    ];
+
+    let customCities = [];
+    let cachedExtDir = "";
+    let lastLogCount = 0;
+    let isCurrentlyPaused = false;
+    let clearConfirmTimer = null;
+    let shutdownConfirmTimer = null;
+    let pendingJobsCache = [];
+
+    function switchView(view) {
+      const isPending = view === "pending";
+      document.getElementById("viewConsole").classList.toggle("view-hidden", isPending);
+      document.getElementById("viewPending").classList.toggle("view-hidden", !isPending);
+      document.getElementById("tabConsole").classList.toggle("active", !isPending);
+      document.getElementById("tabPending").classList.toggle("active", isPending);
+      if (isPending) loadPendingJobs();
+    }
+
+    async function loadPendingJobs() {
+      try {
+        const res = await fetch("/api/pending-jobs").then(r => r.json());
+        if (!res.ok) {
+          showError("加载待投岗位失败：" + (res.error || "未知错误"));
+          return;
+        }
+        pendingJobsCache = res.jobs || [];
+        populatePendingFilters();
+        renderPendingJobs();
+      } catch {
+        showError("加载待投岗位请求失败。");
+      }
+    }
+
+    function populatePendingFilters() {
+      const citySel = document.getElementById("filterCity");
+      const kwSel = document.getElementById("filterKeyword");
+      const prevCity = citySel.value;
+      const prevKw = kwSel.value;
+
+      const citiesMap = new Map();
+      const kwSet = new Set();
+      for (const j of pendingJobsCache) {
+        citiesMap.set(j.city_code || "", j.city_name || "不限城市");
+        kwSet.add(j.keyword || "(未分类)");
+      }
+
+      citySel.innerHTML = '<option value="">全部城市</option>' +
+        Array.from(citiesMap.entries()).map(([code, name]) =>
+          `<option value="${esc(code)}">${esc(name)}</option>`
+        ).join("");
+      kwSel.innerHTML = '<option value="">全部关键词</option>' +
+        Array.from(kwSet).map(kw =>
+          `<option value="${esc(kw)}">${esc(kw)}</option>`
+        ).join("");
+
+      if (citiesMap.has(prevCity)) citySel.value = prevCity;
+      if (kwSet.has(prevKw)) kwSel.value = prevKw;
+    }
+
+    function renderPendingJobs() {
+      const container = document.getElementById("pendingContainer");
+      const fCity = document.getElementById("filterCity").value;
+      const fKw = document.getElementById("filterKeyword").value;
+      const fSearch = document.getElementById("filterSearch").value.trim().toLowerCase();
+
+      const filtered = pendingJobsCache.filter(j => {
+        if (fCity !== "" && (j.city_code || "") !== fCity) return false;
+        if (fKw !== "" && (j.keyword || "(未分类)") !== fKw) return false;
+        if (fSearch) {
+          const hay = `${j.title} ${j.company} ${j.salary}`.toLowerCase();
+          if (!hay.includes(fSearch)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        container.innerHTML = '<div class="empty-state">当前没有符合条件的待投岗位，可在控制台执行“仅采集岗位”获取。</div>';
+        return;
+      }
+
+      // 按 城市 -> 关键词 分组
+      const byCity = new Map();
+      for (const j of filtered) {
+        const cKey = j.city_code || "";
+        if (!byCity.has(cKey)) {
+          byCity.set(cKey, { city_code: cKey, city_name: j.city_name || "不限城市", count: 0, kwMap: new Map() });
+        }
+        const cGroup = byCity.get(cKey);
+        cGroup.count += 1;
+        const kKey = j.keyword || "(未分类)";
+        if (!cGroup.kwMap.has(kKey)) cGroup.kwMap.set(kKey, []);
+        cGroup.kwMap.get(kKey).push(j);
+      }
+
+      container.innerHTML = Array.from(byCity.values()).map(cg => {
+        const kwHtml = Array.from(cg.kwMap.entries()).map(([kw, list]) => {
+          const rows = list.map(j => `
+            <div class="job-row">
+              <a class="job-title" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" title="${esc(j.title)}">${esc(j.title)}</a>
+              <span class="job-company" title="${esc(j.company)}">${esc(j.company || "未知公司")}</span>
+              <span class="job-salary">${esc(j.salary || "薪资面议")}</span>
+              <button type="button" class="job-del" title="删除该岗位" onclick="deletePending('id', { id: ${j.id} })">×</button>
+            </div>
+          `).join("");
+          return `
+            <div class="kw-section">
+              <div class="kw-head">
+                <span class="kw-title">关键词「${esc(kw)}」<span class="count-tag">${list.length} 个</span></span>
+                <button type="button" class="link-btn" style="color:#DC2626;" onclick="confirmDeleteBtn(this, () => deletePending('keyword', { city_code: '${esc(cg.city_code)}', keyword: '${esc(kw)}' }))">删除该关键词岗位</button>
+              </div>
+              <div class="job-list">${rows}</div>
+            </div>
+          `;
+        }).join("");
+
+        return `
+          <div class="city-card">
+            <div class="city-card-head">
+              <span class="city-card-title">${esc(cg.city_name)} <span class="count-tag">${cg.count} 个待投</span></span>
+              <button type="button" class="btn btn-sm" style="color:#DC2626;border-color:#FECACA;" onclick="confirmDeleteBtn(this, () => deletePending('city', { city_code: '${esc(cg.city_code)}' }))">删除该城市全部待投</button>
+            </div>
+            ${kwHtml}
+          </div>
+        `;
+      }).join("");
+    }
+
+    function confirmDeleteBtn(btn, action) {
+      if (btn.dataset.confirming !== "1") {
+        btn.dataset.confirming = "1";
+        btn.dataset.origText = btn.textContent;
+        btn.textContent = "确认删除？";
+        setTimeout(() => {
+          if (btn.dataset.confirming === "1") {
+            btn.dataset.confirming = "0";
+            btn.textContent = btn.dataset.origText;
+          }
+        }, 3500);
+        return;
+      }
+      btn.dataset.confirming = "0";
+      action();
+    }
+
+    async function deletePending(scope, payload) {
+      hideError();
+      const res = await fetch("/api/pending-jobs/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope, ...payload })
+      }).then(r => r.json());
+      if (res.ok) {
+        showToast(`已删除 ${res.deleted} 条待投岗位`);
+        await loadPendingJobs();
+      } else {
+        showError("删除失败：" + (res.error || "未知错误"));
+      }
+    }
+
+    function esc(str) {
+      return String(str ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function showToast(text) {
+      const wrap = document.getElementById("toastWrap");
+      const el = document.createElement("div");
+      el.className = "toast ok";
+      el.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg><span>${esc(text)}</span>`;
+      wrap.appendChild(el);
+      requestAnimationFrame(() => el.classList.add("show"));
+      setTimeout(() => {
+        el.classList.remove("show");
+        setTimeout(() => el.remove(), 220);
+      }, 3000);
+    }
+
+    function showError(msg) {
+      document.getElementById("errorBannerText").textContent = msg;
+      document.getElementById("errorBanner").classList.add("show");
+    }
+
+    function hideError() {
+      document.getElementById("errorBanner").classList.remove("show");
+    }
+
+    function splitCodes(raw) {
+      return (raw || "").split(/[,，、;\s；]+/).map(s => s.trim()).filter(Boolean);
+    }
+
+    function uniqueList(arr) {
+      return Array.from(new Set(arr.filter(Boolean)));
+    }
+
+    function renderCityChips(selectedCodes) {
+      const selectedSet = new Set(selectedCodes || []);
+      const group = document.getElementById("cityGroup");
+      const all = [
+        ...BUILTIN_CITIES.map(c => ({ ...c, isCustom: false })),
+        ...customCities.map(c => ({ ...c, isCustom: true }))
+      ];
+      group.innerHTML = all.map(c => `
+        <label class="chip">
+          <input type="checkbox" value="${esc(c.code)}" ${selectedSet.has(c.code) ? "checked" : ""} onchange="updateUrlPreview()" />
+          <span>${esc(c.name)}</span>
+          ${c.isCustom ? `<button type="button" class="chip-del" title="删除自定义城市" onclick="removeCustomCity(event, '${esc(c.code)}')">×</button>` : ""}
+        </label>
+      `).join("");
+      updateUrlPreview();
+    }
+
+    function addCustomCity() {
+      hideError();
+      const nameEl = document.getElementById("newCityName");
+      const codeEl = document.getElementById("newCityCode");
+      const name = nameEl.value.trim();
+      const code = codeEl.value.trim();
+      if (!name || !code) {
+        showError("请同时填写自定义城市名称和城市代码（例如：常州 / 101191100）。");
+        return;
+      }
+      const existsBuiltin = BUILTIN_CITIES.some(c => c.code === code);
+      const existsCustom = customCities.some(c => c.code === code);
+      if (!existsBuiltin && !existsCustom) {
+        customCities.push({ name, code });
+      }
+      const currentSelected = Array.from(document.querySelectorAll('#cityGroup input[type="checkbox"]:checked')).map(el => el.value);
+      currentSelected.push(code);
+      nameEl.value = "";
+      codeEl.value = "";
+      renderCityChips(uniqueList(currentSelected));
+      saveConfig(true);
+      showToast(`已添加城市「${name}」`);
+    }
+
+    function removeCustomCity(event, code) {
+      event.preventDefault();
+      event.stopPropagation();
+      customCities = customCities.filter(c => c.code !== code);
+      const currentSelected = Array.from(document.querySelectorAll('#cityGroup input[type="checkbox"]:checked'))
+        .map(el => el.value)
+        .filter(v => v !== code);
+      renderCityChips(currentSelected);
+      saveConfig(true);
+    }
+
+    function clearGroup(groupSelector, customInputId) {
+      document.querySelectorAll(`${groupSelector} input[type="checkbox"]`).forEach(cb => {
+        cb.checked = false;
+      });
+      if (customInputId) document.getElementById(customInputId).value = "";
+      updateUrlPreview();
+    }
+
+    function collectFormConfig() {
+      const cities = uniqueList(
+        Array.from(document.querySelectorAll('#cityGroup input[type="checkbox"]:checked')).map(el => el.value)
+      );
+      const positions = Array.from(document.querySelectorAll('#posGroup input[type="checkbox"]:checked')).map(el => el.value);
+      const positionCustom = document.getElementById("positionCustom").value.trim();
+      const jobTypeEl = document.querySelector('input[name="jobType"]:checked');
+      const degrees = Array.from(document.querySelectorAll('#degreeGroup input[type="checkbox"]:checked')).map(el => el.value);
+
+      return {
+        keywords: document.getElementById("keywords").value.trim(),
+        per_keyword_count: parseInt(document.getElementById("perKeywordCount").value, 10) || 30,
+        cities,
+        custom_cities: customCities,
+        positions,
+        position_custom: positionCustom,
+        job_type: jobTypeEl ? jobTypeEl.value : "",
+        degree: degrees,
+        greeting: document.getElementById("greeting").value,
+        image_path: document.getElementById("imagePath").value.trim(),
+        interval_secs: parseInt(document.getElementById("intervalSecs").value, 10) || 2,
+        daily_limit: (() => {
+          const v = parseInt(document.getElementById("dailyLimit").value, 10);
+          return Number.isNaN(v) ? 150 : Math.max(0, v);
+        })(),
+        background_tab: document.getElementById("backgroundTab").checked
+      };
+    }
+
+    function applyConfigToForm(cfg) {
+      customCities = Array.isArray(cfg.custom_cities) ? cfg.custom_cities : [];
+      document.getElementById("keywords").value = cfg.keywords || "";
+      document.getElementById("perKeywordCount").value = cfg.per_keyword_count || 30;
+      document.getElementById("greeting").value = cfg.greeting || "";
+      document.getElementById("imagePath").value = cfg.image_path || "";
+      document.getElementById("intervalSecs").value = cfg.interval_secs || 2;
+      document.getElementById("dailyLimit").value = cfg.daily_limit ?? 150;
+      document.getElementById("backgroundTab").checked = cfg.background_tab !== false;
+
+      // 若配置里有未在预设/自定义列表中的城市代码，自动补充为自定义项以便勾选回显
+      const known = new Set([...BUILTIN_CITIES.map(c => c.code), ...customCities.map(c => c.code)]);
+      for (const code of (cfg.cities || [])) {
+        if (code && !known.has(code)) {
+          customCities.push({ name: code, code });
+          known.add(code);
+        }
+      }
+      renderCityChips(cfg.cities || []);
+
+      const jt = cfg.job_type || "";
+      const jtInput = document.querySelector(`input[name="jobType"][value="${jt}"]`);
+      if (jtInput) jtInput.checked = true;
+
+      const degSet = new Set(cfg.degree || []);
+      document.querySelectorAll('#degreeGroup input[type="checkbox"]').forEach(cb => {
+        cb.checked = degSet.has(cb.value);
+      });
+
+      const presetPos = new Set(Array.from(document.querySelectorAll('#posGroup input')).map(el => el.value));
+      const cfgPos = uniqueList([...(cfg.positions || []), ...splitCodes(cfg.position_custom || "")]);
+      document.querySelectorAll('#posGroup input[type="checkbox"]').forEach(cb => {
+        cb.checked = cfgPos.includes(cb.value);
+      });
+      document.getElementById("positionCustom").value = cfgPos.filter(p => !presetPos.has(p)).join(",");
+
+      updateUrlPreview();
+    }
+
+    function updateUrlPreview() {
+      const cfg = collectFormConfig();
+      const allPos = uniqueList([...cfg.positions, ...splitCodes(cfg.position_custom)]);
+
+      document.getElementById("cityCountTag").textContent = cfg.cities.length ? `已选 ${cfg.cities.length} 城` : "不限";
+      document.getElementById("degreeCountTag").textContent = cfg.degree.length ? `已选 ${cfg.degree.length} 项` : "不限";
+      document.getElementById("posCountTag").textContent = allPos.length ? `已选 ${allPos.length} 项` : "不限";
+
+      const kws = splitCodes(cfg.keywords.replace(/\n/g, ","));
+      const firstKw = kws[0] || "";
+      const firstCity = cfg.cities[0] || "";
+      const params = [];
+      if (firstCity) params.push("city=" + encodeURIComponent(firstCity));
+      if (allPos.length) params.push("position=" + allPos.join(","));
+      if (cfg.job_type) params.push("jobType=" + encodeURIComponent(cfg.job_type));
+      if (cfg.degree.length) params.push("degree=" + cfg.degree.join(","));
+      if (firstKw) params.push("query=" + encodeURIComponent(firstKw));
+
+      const url = params.length
+        ? "https://www.zhipin.com/web/geek/jobs?" + params.join("&")
+        : "https://www.zhipin.com/web/geek/jobs";
+      const totalCombos = Math.max(cfg.cities.length, 1) * Math.max(kws.length, 1);
+      document.getElementById("urlPreview").textContent =
+        totalCombos > 1 ? `${url}   （共 ${totalCombos} 组搜索任务）` : url;
+    }
+
+    async function saveConfig(silent = false) {
+      hideError();
+      const btn = document.getElementById("btnSave");
+      const btnText = document.getElementById("btnSaveText");
+      const meta = document.getElementById("saveMeta");
+      if (!silent) {
+        btn.disabled = true;
+        btnText.textContent = "保存中…";
+      }
+      try {
+        const res = await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(collectFormConfig())
+        }).then(r => r.json());
+
+        if (res.ok) {
+          const now = new Date().toTimeString().slice(0, 8);
+          meta.textContent = `已保存至本地数据库（${now}）`;
+          if (!silent) {
+            btn.classList.remove("btn-primary");
+            btn.classList.add("btn-saved");
+            btnText.textContent = "已保存";
+            showToast("配置已保存");
+            setTimeout(() => {
+              btn.classList.remove("btn-saved");
+              btn.classList.add("btn-primary");
+              btnText.textContent = "保存配置";
+            }, 1800);
+          }
+        } else {
+          showError("保存配置失败：" + (res.error || "未知错误"));
+          if (!silent) btnText.textContent = "保存配置";
+        }
+      } catch {
+        showError("保存配置失败，请检查程序是否仍在运行。");
+        if (!silent) btnText.textContent = "保存配置";
+      } finally {
+        if (!silent) btn.disabled = false;
+      }
+    }
+
+    async function launchBrowser(browser) {
+      hideError();
+      const res = await fetch("/api/launch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ browser })
+      }).then(r => r.json());
+      if (res.ok) showToast(`已启动 ${browser === "edge" ? "Edge" : "Chrome"}`);
+      else showError("启动浏览器失败：" + res.error);
+    }
+
+    async function copyExtDir() {
+      if (!cachedExtDir) return;
+      try {
+        await navigator.clipboard.writeText(cachedExtDir);
+        showToast("已复制扩展目录路径");
+      } catch {
+        showError("复制失败，扩展路径为：" + cachedExtDir);
+      }
+    }
+
+    async function openExtFolder() {
+      await fetch("/api/open-ext-folder", { method: "POST" });
+      showToast("已打开扩展目录");
+    }
+
+    async function shutdownApp() {
+      const btn = document.getElementById("btnShutdown");
+      if (btn.dataset.confirming !== "1") {
+        btn.dataset.confirming = "1";
+        btn.classList.add("btn-danger");
+        btn.textContent = "确认退出？";
+        shutdownConfirmTimer = setTimeout(() => {
+          btn.dataset.confirming = "0";
+          btn.classList.remove("btn-danger");
+          btn.textContent = "退出程序";
+        }, 4000);
+        return;
+      }
+      clearTimeout(shutdownConfirmTimer);
+      await fetch("/api/shutdown", { method: "POST" });
+      document.body.innerHTML = '<div style="padding:48px;text-align:center;color:#475569;font-size:15px;">程序已安全退出，可直接关闭本标签页。</div>';
+    }
+
+    function uploadResumeFile(input) {
+      hideError();
+      const file = input.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const res = await fetch("/api/upload-resume", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: file.name, base64: reader.result })
+        }).then(r => r.json());
+        if (res.ok) {
+          document.getElementById("imagePath").value = res.path;
+          showToast(`已载入图片：${file.name}`);
+        } else {
+          showError("保存图片失败：" + res.error);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    async function startTask(mode) {
+      hideError();
+      const res = await fetch("/api/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, config: collectFormConfig() })
+      }).then(r => r.json());
+      if (!res.ok) showError(res.error);
+      else showToast("任务已启动");
+    }
+
+    async function togglePause() {
+      if (isCurrentlyPaused) {
+        await fetch("/api/resume", { method: "POST" });
+        showToast("已继续任务");
+      } else {
+        await fetch("/api/pause", { method: "POST" });
+        showToast("已请求暂停，当前步骤完成后自动挂起");
+      }
+    }
+
+    async function stopTask() {
+      await fetch("/api/stop", { method: "POST" });
+      showToast("已发送停止指令");
+    }
+
+    async function clearDelivered() {
+      const btn = document.getElementById("btnClearDelivered");
+      if (btn.dataset.confirming !== "1") {
+        btn.dataset.confirming = "1";
+        btn.textContent = "确认清空？";
+        btn.style.color = "#DC2626";
+        clearConfirmTimer = setTimeout(() => {
+          btn.dataset.confirming = "0";
+          btn.textContent = "清空去重";
+          btn.style.color = "";
+        }, 4000);
+        return;
+      }
+      clearTimeout(clearConfirmTimer);
+      btn.dataset.confirming = "0";
+      btn.textContent = "清空去重";
+      btn.style.color = "";
+      await fetch("/api/clear-delivered", { method: "POST" });
+      showToast("已清空当前平台历史去重记录");
+    }
+
+    function renderCityProgress(list) {
+      const box = document.getElementById("cityProgressBox");
+      if (!list || list.length === 0) {
+        box.classList.remove("show");
+        box.innerHTML = "";
+        return;
+      }
+      box.classList.add("show");
+      box.innerHTML = list.map(cp => {
+        const kwLines = (cp.keywords || []).map(k =>
+          `<div class="cp-kw">- 关键词「${esc(k.keyword)}」，搜索到${k.new_count}个新岗位</div>`
+        ).join("");
+        const foot = cp.done
+          ? `<div class="cp-foot">${esc(cp.city_name)}的岗位搜索完毕，目前累计${cp.total_after_city}个。</div>`
+          : "";
+        return `<div class="cp-block"><div class="cp-head">开始采集「${esc(cp.city_name)}」的岗位</div>${kwLines}${foot}</div>`;
+      }).join("");
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function pollStatus() {
+      try {
+        const data = await fetch("/api/status").then(r => r.json());
+        cachedExtDir = data.env?.extension_dir || "";
+
+        const connPill = document.getElementById("connPill");
+        const connText = document.getElementById("connText");
+        if (data.connected) {
+          connPill.className = "status-pill is-ok";
+          connText.textContent = "扩展已连接";
+        } else {
+          connPill.className = "status-pill";
+          connText.textContent = "扩展未连接";
+        }
+
+        const st = data.status;
+        isCurrentlyPaused = !!st.paused;
+
+        const phaseMap = {
+          idle: ["空闲", "status-pill"],
+          collecting: ["采集中", "status-pill is-ok"],
+          delivering: ["投递中", "status-pill is-ok"],
+          paused: ["已暂停", "status-pill is-warn"],
+          waiting_verification: ["等待验证", "status-pill is-warn"]
+        };
+        const [pLabel, pClass] = phaseMap[st.phase] || [st.phase, "status-pill"];
+        document.getElementById("phaseText").textContent = pLabel;
+        document.getElementById("phasePill").className = pClass;
+
+        const verifyBanner = document.getElementById("verifyBanner");
+        if (st.waiting_verification) {
+          document.getElementById("verifyBannerText").textContent = st.verification_msg;
+          verifyBanner.classList.add("show");
+        } else {
+          verifyBanner.classList.remove("show");
+        }
+
+        document.getElementById("statQueue").textContent = st.queue_total;
+        document.getElementById("navPendingCount").textContent = st.queue_total;
+        document.getElementById("statToday").textContent =
+          st.daily_limit > 0 ? `${st.delivered_today}/${st.daily_limit}` : `${st.delivered_today}`;
+        document.getElementById("statTotal").textContent = st.delivered_total;
+        document.getElementById("currentTask").textContent = st.current_task
+          ? "当前任务：" + st.current_task
+          : "当前状态：等待启动";
+
+        document.getElementById("btnFull").disabled = st.running;
+        document.getElementById("btnCollect").disabled = st.running;
+        document.getElementById("btnDeliver").disabled = st.running;
+        document.getElementById("btnStop").disabled = !st.running;
+
+        const btnPause = document.getElementById("btnPause");
+        btnPause.disabled = !st.running;
+        btnPause.textContent = st.paused ? "继续任务" : "暂停任务";
+
+        renderCityProgress(st.city_progress);
+
+        const logs = data.logs || [];
+        if (logs.length !== lastLogCount) {
+          lastLogCount = logs.length;
+          const box = document.getElementById("logBox");
+          box.innerHTML = logs.map(l =>
+            `<div class="log-line log-${l.level}">[${esc(l.time)}] ${esc(l.text)}</div>`
+          ).join("");
+          box.scrollTop = box.scrollHeight;
+        }
+      } catch {}
+    }
+
+    (async () => {
+      try {
+        const cfg = await fetch("/api/config").then(r => r.json());
+        applyConfigToForm(cfg);
+      } catch {
+        renderCityChips(["101190100"]);
+      }
+      await pollStatus();
+      setInterval(pollStatus, 1000);
+    })();
+  </script>
+</body>
+</html>

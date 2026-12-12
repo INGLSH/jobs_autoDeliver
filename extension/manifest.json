@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Mini Chrome Agent (学习原型)",
+  "version": "0.1.0",
+  "description": "极简原生浏览器控制扩展：不打开 F12、不申请 debugger 权限，通过本地 WebSocket 与 Python Agent 通信。",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "notifications"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

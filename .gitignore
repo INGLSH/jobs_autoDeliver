@@ -1,0 +1,11 @@
+/target
+/dist
+/resumes
+/.cargo
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.exe
+.DS_Store
+Thumbs.db
