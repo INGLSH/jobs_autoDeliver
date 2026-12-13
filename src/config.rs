@@ -11,9 +11,12 @@ pub struct CustomCity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeliverConfig {
-    /// 当前选择的招聘平台："boss" | "liepin"
+    /// 当前界面编辑的招聘平台："boss" | "liepin" | "shixiseng" | "job51" | "zhilian" | "nowcoder"
     #[serde(default = "default_platform")]
     pub platform: String,
+    /// 勾选参与并发执行的招聘平台列表（为空时默认仅执行当前 platform）
+    #[serde(default)]
+    pub selected_platforms: Vec<String>,
     /// 岗位搜索关键词，支持中英文逗号或顿号分隔
     #[serde(default)]
     pub keywords: String,
@@ -180,6 +183,7 @@ impl Default for DeliverConfig {
     fn default() -> Self {
         Self {
             platform: default_platform(),
+            selected_platforms: Vec::new(),
             keywords: "AI应用开发".to_string(),
             per_keyword_count: default_per_keyword_count(),
             cities: vec!["101190100".to_string()],
@@ -247,6 +251,32 @@ pub fn normalize_platform(raw: &str) -> &'static str {
         "nowcoder" => "nowcoder",
         _ => "boss",
     }
+}
+
+pub fn platform_label(raw: &str) -> &'static str {
+    match normalize_platform(raw) {
+        "liepin" => "猎聘",
+        "shixiseng" => "实习僧",
+        "job51" => "51job",
+        "zhilian" => "智联招聘",
+        "nowcoder" => "牛客网",
+        _ => "BOSS直聘",
+    }
+}
+
+/// 归一化去重后的并发执行平台列表（若未多选则回退为当前界面所在平台）
+pub fn effective_selected_platforms(cfg: &DeliverConfig) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for raw in &cfg.selected_platforms {
+        let p = normalize_platform(raw);
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    if out.is_empty() {
+        out.push(normalize_platform(&cfg.platform));
+    }
+    out
 }
 
 /// 根据平台与城市代码解析为可读中文城市名

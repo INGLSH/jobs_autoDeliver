@@ -49,6 +49,8 @@ struct PlatformQuery {
 struct StartReq {
     mode: String, // "full" | "collect" | "deliver"
     config: DeliverConfig,
+    #[serde(default)]
+    platforms: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -288,9 +290,14 @@ async fn api_start(
         }
     }
 
-    let _ = state.db.save_config(&req.config);
+    let mut cfg = req.config;
+    if let Some(plats) = req.platforms
+        && !plats.is_empty()
+    {
+        cfg.selected_platforms = plats;
+    }
+    let _ = state.db.save_config(&cfg);
     let task_state = state.clone();
-    let cfg = req.config;
     let mode = req.mode;
     tokio::spawn(async move {
         worker::run_job_mode(task_state, cfg, mode).await;

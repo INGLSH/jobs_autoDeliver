@@ -10,8 +10,8 @@ use crate::bridge::BrowserBridge;
 use crate::browser::log_file_path;
 use crate::config::{
     DeliverConfig, JobItem, build_search_url, build_shixiseng_search_url_page, city_display_name,
-    decode_boss_salary, effective_cities, normalize_platform, parse_job51_url, parse_zhilian_url,
-    split_keywords,
+    decode_boss_salary, effective_cities, effective_selected_platforms, normalize_platform,
+    parse_job51_url, parse_zhilian_url, platform_label, split_keywords,
 };
 use crate::db::{JobDb, PLATFORM_BOSS};
 use base64::Engine;
@@ -51,6 +51,17 @@ pub struct CityProgress {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PlatformTaskProgress {
+    pub platform: String,
+    pub label: String,
+    pub phase: String, // "collecting" | "delivering" | "done" | "error" | "stopped"
+    pub detail: String,
+    pub collected_new: usize,
+    pub delivered_ok: usize,
+    pub pending_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct WorkerStatus {
     pub phase: String, // "idle" | "collecting" | "delivering" | "paused" | "waiting_verification"
     pub running: bool,
@@ -64,6 +75,7 @@ pub struct WorkerStatus {
     pub session_success: usize,
     pub current_task: String,
     pub city_progress: Vec<CityProgress>,
+    pub platform_tasks: Vec<PlatformTaskProgress>,
 }
 
 pub struct AppState {
@@ -73,6 +85,8 @@ pub struct AppState {
     pub pause_flag: AtomicBool,
     pub status: Mutex<WorkerStatus>,
     pub logs: Mutex<VecDeque<LogEntry>>,
+    /// 多平台并发验证互斥锁：确保同一时刻最多只置顶 1 个需要人工验证的标签页，避免多标签页互相抢焦点
+    pub verify_lock: Arc<Mutex<()>>,
     log_file_lock: std::sync::Mutex<()>,
 }
 
@@ -98,10 +112,80 @@ impl AppState {
                 session_success: 0,
                 current_task: String::new(),
                 city_progress: Vec::new(),
+                platform_tasks: Vec::new(),
             }),
             logs: Mutex::new(VecDeque::with_capacity(400)),
+            verify_lock: Arc::new(Mutex::new(())),
             log_file_lock: std::sync::Mutex::new(()),
         })
+    }
+
+    pub async fn init_platform_tasks(&self, platforms: &[&str]) {
+        let mut list = Vec::with_capacity(platforms.len());
+        for &p in platforms {
+            let (pending, _, _) = self.db.count_stats(p);
+            list.push(PlatformTaskProgress {
+                platform: p.to_string(),
+                label: platform_label(p).to_string(),
+                phase: "pending".to_string(),
+                detail: "准备启动...".to_string(),
+                collected_new: 0,
+                delivered_ok: 0,
+                pending_count: pending,
+            });
+        }
+        let mut st = self.status.lock().await;
+        st.platform_tasks = list;
+    }
+
+    pub async fn update_platform_task(
+        &self,
+        platform: &str,
+        phase: &str,
+        detail: impl Into<String>,
+    ) {
+        let detail_s = detail.into();
+        let (pending, _, _) = self.db.count_stats(platform);
+        let mut st = self.status.lock().await;
+        if let Some(item) = st.platform_tasks.iter_mut().find(|t| t.platform == platform) {
+            item.phase = phase.to_string();
+            item.detail = detail_s;
+            item.pending_count = pending;
+        }
+    }
+
+    pub async fn add_platform_collected(&self, platform: &str, delta: usize) {
+        let (pending, _, _) = self.db.count_stats(platform);
+        let mut st = self.status.lock().await;
+        if let Some(item) = st.platform_tasks.iter_mut().find(|t| t.platform == platform) {
+            item.collected_new += delta;
+            item.pending_count = pending;
+        }
+    }
+
+    pub async fn add_platform_delivered(&self, platform: &str, delta: usize) {
+        let (pending, _, _) = self.db.count_stats(platform);
+        let mut st = self.status.lock().await;
+        if let Some(item) = st.platform_tasks.iter_mut().find(|t| t.platform == platform) {
+            item.delivered_ok += delta;
+            item.pending_count = pending;
+        }
+    }
+
+    pub async fn push_platform_log(
+        &self,
+        platform: &str,
+        multi_mode: bool,
+        level: &str,
+        text: impl Into<String>,
+    ) {
+        let body = text.into();
+        if multi_mode {
+            self.push_log(level, format!("[{}] {}", platform_label(platform), body))
+                .await;
+        } else {
+            self.push_log(level, body).await;
+        }
     }
 
     /// 写入内存日志并同步追加到 <exe同目录>\boss-deliver.log
@@ -265,6 +349,7 @@ async fn wait_until_element_present(
     let start = Instant::now();
     let mut alerted = false;
     let mut confirmed_clicked = false;
+    let mut _verify_guard: Option<tokio::sync::OwnedMutexGuard<()>> = None;
     let prev_phase = state.status.lock().await.phase.clone();
 
     loop {
@@ -335,9 +420,32 @@ async fn wait_until_element_present(
         }
 
         if !alerted && start.elapsed() >= Duration::from_secs(initial_timeout_secs) {
+            // 多平台并发时互斥置顶，保证同一时刻只置顶一个需要人工验证的标签页
+            _verify_guard = Some(state.verify_lock.clone().lock_owned().await);
+
+            // 拿到验证锁后先复查一次，避免排队期间已自动恢复
+            let recheck = state
+                .bridge
+                .call(
+                    "query_selector",
+                    json!({
+                        "tab_id": tab_id,
+                        "selector": selector,
+                        "text_contains": text_contains,
+                        "action": "check"
+                    }),
+                    8,
+                )
+                .await;
+            if recheck.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+                && recheck.get("found").and_then(|v| v.as_bool()).unwrap_or(false)
+            {
+                return Some(recheck);
+            }
+
             alerted = true;
             let msg = format!(
-                "未检测到【{}】，疑似出现风控验证，请在浏览器完成验证，完成后脚本自动继续。",
+                "未检测到【{}】，疑似出现登录或风控验证，请在已置顶的浏览器标签页中手动完成，完成后自动继续。",
                 label
             );
             {
@@ -349,11 +457,15 @@ async fn wait_until_element_present(
             state.push_log("warn", &msg).await;
             let _ = state
                 .bridge
+                .call("focus_tab", json!({ "tab_id": tab_id }), 5)
+                .await;
+            let _ = state
+                .bridge
                 .call(
                     "notify",
                     json!({
                         "tab_id": tab_id,
-                        "title": "Boss直聘自动投递：需要人工验证",
+                        "title": "简历自动投递：需要人工验证",
                         "message": msg
                     }),
                     5,
@@ -476,8 +588,12 @@ async fn send_image_in_chat(
     false
 }
 
-/// 阶段 1：按 城市 -> 关键词 依次采集（支持 BOSS直聘 与 猎聘），每完成一个关键词立刻写入 SQLite 去重
-pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(), String> {
+/// 阶段 1：按 城市 -> 关键词 依次采集（支持单平台或作为多平台并发中的独立异步任务）
+pub async fn collect_all_keywords(
+    state: Arc<AppState>,
+    cfg: DeliverConfig,
+    multi_mode: bool,
+) -> Result<(), String> {
     let platform = normalize_platform(&cfg.platform);
     let keywords = split_keywords(&cfg.keywords);
     if keywords.is_empty() {
@@ -485,6 +601,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
     }
     let cities = effective_cities(platform, &cfg);
     let per_kw = cfg.per_keyword_count.max(1);
+    let open_active = !cfg.background_tab && !multi_mode;
     let mut search_tab_id: Option<u64> = None;
     let mut session_new_total = 0usize;
 
@@ -499,7 +616,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
         _ => "li.job-card-box, li.job-card-wrapper, a[href*='/job_detail/']",
     };
 
-    {
+    if !multi_mode {
         let mut st = state.status.lock().await;
         st.city_progress.clear();
     }
@@ -511,10 +628,15 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
 
         let city_name = city_display_name(platform, &cfg, city_code);
         state
-            .push_log("info", format!("开始采集「{}」的岗位", city_name))
+            .push_platform_log(
+                platform,
+                multi_mode,
+                "info",
+                format!("开始采集「{}」的岗位", city_name),
+            )
             .await;
 
-        {
+        if !multi_mode {
             let mut st = state.status.lock().await;
             st.city_progress.push(CityProgress {
                 city_code: city_code.clone(),
@@ -541,12 +663,13 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                         break;
                     }
                     let page_url = build_shixiseng_search_url_page(&cfg, city_code, kw, page_num);
+                    let detail = format!("采集中「{}」-「{}」第 {} 页", city_name, kw, page_num);
                     state
-                        .set_phase(
-                            "collecting",
-                            format!("正在采集「{}」- 关键词「{}」第 {} 页", city_name, kw, page_num),
-                        )
+                        .update_platform_task(platform, "collecting", detail.clone())
                         .await;
+                    if !multi_mode {
+                        state.set_phase("collecting", detail).await;
+                    }
 
                     let tab_id = match search_tab_id {
                         None => {
@@ -554,7 +677,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                                 .bridge
                                 .call(
                                     "open_tab",
-                                    json!({ "url": page_url, "active": !cfg.background_tab }),
+                                    json!({ "url": page_url, "active": open_active }),
                                     20,
                                 )
                                 .await;
@@ -664,10 +787,13 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                         .unwrap_or(0);
                     kw_new_count += new_in_page;
                     session_new_total += new_in_page;
-                    state.refresh_counts_for(platform).await;
+                    state.add_platform_collected(platform, new_in_page).await;
+                    if !multi_mode {
+                        state.refresh_counts_for(platform).await;
+                    }
                 }
 
-                {
+                if !multi_mode {
                     let mut st = state.status.lock().await;
                     if let Some(cp) = st.city_progress.get_mut(city_idx) {
                         cp.keywords.push(KeywordProgress {
@@ -679,7 +805,9 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                     }
                 }
                 state
-                    .push_log(
+                    .push_platform_log(
+                        platform,
+                        multi_mode,
                         "ok",
                         format!("- 关键词「{}」，搜索到{}个新岗位", kw, kw_new_count),
                     )
@@ -688,9 +816,13 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
             }
 
             let search_url = build_search_url(platform, &cfg, city_code, kw);
+            let detail = format!("采集中「{}」- 关键词「{}」", city_name, kw);
             state
-                .set_phase("collecting", format!("正在采集「{}」- 关键词「{}」", city_name, kw))
+                .update_platform_task(platform, "collecting", detail.clone())
                 .await;
+            if !multi_mode {
+                state.set_phase("collecting", detail).await;
+            }
 
             let tab_id = match search_tab_id {
                 None => {
@@ -698,7 +830,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                         .bridge
                         .call(
                             "open_tab",
-                            json!({ "url": search_url, "active": !cfg.background_tab }),
+                            json!({ "url": search_url, "active": open_active }),
                             20,
                         )
                         .await;
@@ -722,7 +854,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                             .bridge
                             .call(
                                 "open_tab",
-                                json!({ "url": search_url, "active": !cfg.background_tab }),
+                                json!({ "url": search_url, "active": open_active }),
                                 20,
                             )
                             .await;
@@ -818,9 +950,12 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                 .insert_collected_jobs(platform, &batch)
                 .unwrap_or(0);
             session_new_total += new_count;
-            state.refresh_counts_for(platform).await;
+            state.add_platform_collected(platform, new_count).await;
+            if !multi_mode {
+                state.refresh_counts_for(platform).await;
+            }
 
-            {
+            if !multi_mode {
                 let mut st = state.status.lock().await;
                 if let Some(cp) = st.city_progress.get_mut(city_idx) {
                     cp.keywords.push(KeywordProgress {
@@ -833,7 +968,9 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
             }
 
             state
-                .push_log(
+                .push_platform_log(
+                    platform,
+                    multi_mode,
                     "ok",
                     format!("- 关键词「{}」，搜索到{}个新岗位", kw, new_count),
                 )
@@ -844,7 +981,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
             break;
         }
 
-        {
+        if !multi_mode {
             let mut st = state.status.lock().await;
             if let Some(cp) = st.city_progress.get_mut(city_idx) {
                 cp.done = true;
@@ -852,7 +989,9 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
             }
         }
         state
-            .push_log(
+            .push_platform_log(
+                platform,
+                multi_mode,
                 "info",
                 format!("{}的岗位搜索完毕，目前累计{}个。", city_name, session_new_total),
             )
@@ -1141,53 +1280,16 @@ async fn deliver_job51_search_card(
             }
             "need_verify" => {
                 if attempt == 0 {
-                    state
-                        .push_log(
-                            "warn",
-                            "⚠️ 检测到 51job 登录或访问验证，已置顶浏览器标签页，请手动完成后程序自动继续...",
-                        )
-                        .await;
-                    let _ = state
-                        .bridge
-                        .call("focus_tab", json!({ "tab_id": tab_id }), 6)
-                        .await;
-                    let _ = state
-                        .bridge
-                        .call(
-                            "notify",
-                            json!({
-                                "title": "前程无忧 51job 需要人工验证/登录",
-                                "message": "请在已置顶的浏览器窗口中完成登录或滑块验证，完成后自动继续投递。"
-                            }),
-                            6,
-                        )
-                        .await;
-                    let _ = state
-                        .bridge
-                        .call(
-                            "banner",
-                            json!({
-                                "tab_id": tab_id,
-                                "show": true,
-                                "message": "⚠️ 检测到 51job 登录或访问验证！请在此页面手动完成后稍候，程序会自动继续投递。"
-                            }),
-                            6,
-                        )
-                        .await;
                     let ready = wait_until_element_present(
                         state,
                         tab_id,
                         ".joblist-item button.btn.apply, .joblist-item span.jname",
-                        "51job 岗位列表",
+                        "51job 岗位列表（需登录或滑块验证）",
                         "",
-                        3,
+                        0,
                         None,
                     )
                     .await;
-                    let _ = state
-                        .bridge
-                        .call("banner", json!({ "tab_id": tab_id, "show": false }), 5)
-                        .await;
                     if ready.is_none() || !wait_if_paused(state).await {
                         return Job51DeliverOutcome::Abort;
                     }
@@ -1359,53 +1461,16 @@ async fn deliver_zhilian_search_card(
             }
             "need_verify" => {
                 if attempt == 0 {
-                    state
-                        .push_log(
-                            "warn",
-                            "⚠️ 检测到智联招聘登录或安全验证，已置顶浏览器标签页，请手动完成后自动继续...",
-                        )
-                        .await;
-                    let _ = state
-                        .bridge
-                        .call("focus_tab", json!({ "tab_id": tab_id }), 6)
-                        .await;
-                    let _ = state
-                        .bridge
-                        .call(
-                            "notify",
-                            json!({
-                                "title": "智联招聘需要人工验证/登录",
-                                "message": "请在已置顶的浏览器窗口中完成登录或验证，完成后自动继续投递。"
-                            }),
-                            6,
-                        )
-                        .await;
-                    let _ = state
-                        .bridge
-                        .call(
-                            "banner",
-                            json!({
-                                "tab_id": tab_id,
-                                "show": true,
-                                "message": "⚠️ 检测到智联招聘登录或安全验证！请手动完成后稍候，程序会自动继续投递。"
-                            }),
-                            6,
-                        )
-                        .await;
                     let ready = wait_until_element_present(
                         state,
                         tab_id,
                         "div.job-card, button.job-detail-summary__apply",
-                        "智联岗位列表",
+                        "智联招聘岗位列表（需登录或安全验证）",
                         "",
-                        3,
+                        0,
                         None,
                     )
                     .await;
-                    let _ = state
-                        .bridge
-                        .call("banner", json!({ "tab_id": tab_id, "show": false }), 5)
-                        .await;
                     if ready.is_none() || !wait_if_paused(state).await {
                         return Job51DeliverOutcome::Abort;
                     }
@@ -1649,13 +1714,23 @@ async fn deliver_single_nowcoder_job(state: &Arc<AppState>, tab_id: u64) -> bool
     true
 }
 
-/// 阶段 2：单标签页复用投递（支持 BOSS直聘 与 猎聘）
-pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(), String> {
+/// 阶段 2：单标签页复用投递（支持单平台或作为多平台并发中的独立异步任务）
+pub async fn deliver_queue(
+    state: Arc<AppState>,
+    cfg: DeliverConfig,
+    multi_mode: bool,
+) -> Result<(), String> {
     let platform = normalize_platform(&cfg.platform);
+    let open_active = !cfg.background_tab && !multi_mode;
     let pending = state.db.list_pending_jobs(platform)?;
     if pending.is_empty() {
         state
-            .push_log("info", "当前平台数据库中暂无待投递岗位，请先执行采集。")
+            .push_platform_log(
+                platform,
+                multi_mode,
+                "info",
+                "当前平台数据库中暂无待投递岗位，请先执行采集。",
+            )
             .await;
         return Ok(());
     }
@@ -1667,21 +1742,15 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
     };
 
     state
-        .push_log(
+        .push_platform_log(
+            platform,
+            multi_mode,
             "info",
             format!(
-                "开始批量投递 [{}]：待投递 {} 个岗位，间隔 {} 秒，单标签页复用（{}）。",
-                match platform {
-                    "liepin" => "猎聘",
-                    "shixiseng" => "实习僧",
-                    "job51" => "前程无忧 51job",
-                    "zhilian" => "智联招聘",
-                    "nowcoder" => "牛客网",
-                    _ => "BOSS直聘",
-                },
+                "开始批量投递：待投递 {} 个岗位，间隔 {} 秒，单标签页复用（{}）。",
                 pending.len(),
                 cfg.interval_secs,
-                if cfg.background_tab { "后台静默" } else { "前台可见" }
+                if open_active { "前台可见" } else { "后台静默" }
             ),
         )
         .await;
@@ -1692,14 +1761,18 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
 
     for (idx, job) in pending.into_iter().enumerate() {
         if !wait_if_paused(&state).await {
-            state.push_log("warn", "收到停止指令，已安全中止投递。").await;
+            state
+                .push_platform_log(platform, multi_mode, "warn", "收到停止指令，已安全中止投递。")
+                .await;
             break;
         }
 
         let (remaining_pending, _, delivered_today) = state.db.count_stats(platform);
         if cfg.daily_limit > 0 && delivered_today >= cfg.daily_limit {
             state
-                .push_log(
+                .push_platform_log(
+                    platform,
+                    multi_mode,
                     "warn",
                     format!(
                         "今日已投递 {}/{} 个岗位，已达到每日上限。剩余 {} 个待投岗位已保留在队列中，次日可直接点击“仅投递队列”继续。",
@@ -1716,14 +1789,17 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
         } else {
             format!(" ({})", job.salary)
         };
+        let detail = format!("[{}/{}] {} | {}", seq, total, job.title, job.company);
         state
-            .set_phase(
-                "delivering",
-                format!("[{}/{}] {} | {}", seq, total, job.title, job.company),
-            )
+            .update_platform_task(platform, "delivering", detail.clone())
             .await;
+        if !multi_mode {
+            state.set_phase("delivering", detail).await;
+        }
         state
-            .push_log(
+            .push_platform_log(
+                platform,
+                multi_mode,
                 "info",
                 format!("[{}/{}] {} | {}{}", seq, total, job.title, job.company, salary_display),
             )
@@ -1753,7 +1829,7 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                     .bridge
                     .call(
                         "open_tab",
-                        json!({ "url": target_nav_url, "active": !cfg.background_tab }),
+                        json!({ "url": target_nav_url, "active": open_active }),
                         20,
                     )
                     .await;
@@ -1790,7 +1866,7 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                             .bridge
                             .call(
                                 "open_tab",
-                                json!({ "url": target_nav_url, "active": !cfg.background_tab }),
+                                json!({ "url": target_nav_url, "active": open_active }),
                                 20,
                             )
                             .await;
@@ -1932,9 +2008,14 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                 let mut st = state.status.lock().await;
                 st.session_success += 1;
             }
-            state.refresh_counts_for(platform).await;
+            state.add_platform_delivered(platform, 1).await;
+            if !multi_mode {
+                state.refresh_counts_for(platform).await;
+            }
             state
-                .push_log(
+                .push_platform_log(
+                    platform,
+                    multi_mode,
                     "ok",
                     format!("[{}/{}] 投递完成：{} | {}{}", seq, total, job.title, job.company, salary_display),
                 )
@@ -1965,29 +2046,106 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
     Ok(())
 }
 
+async fn run_single_platform_pipeline(
+    state: Arc<AppState>,
+    cfg: DeliverConfig,
+    mode: String,
+    multi_mode: bool,
+) -> Result<(), String> {
+    let platform = normalize_platform(&cfg.platform);
+    let result = match mode.as_str() {
+        "collect" => collect_all_keywords(state.clone(), cfg, multi_mode).await,
+        "deliver" => deliver_queue(state.clone(), cfg, multi_mode).await,
+        _ => match collect_all_keywords(state.clone(), cfg.clone(), multi_mode).await {
+            Ok(_) if !state.should_stop() => deliver_queue(state.clone(), cfg, multi_mode).await,
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        },
+    };
+
+    match &result {
+        Ok(_) if state.should_stop() => {
+            state
+                .update_platform_task(platform, "stopped", "已停止")
+                .await;
+        }
+        Ok(_) => {
+            state.update_platform_task(platform, "done", "已完成").await;
+        }
+        Err(err) => {
+            state
+                .update_platform_task(platform, "error", err.clone())
+                .await;
+            state
+                .push_platform_log(platform, multi_mode, "error", err.clone())
+                .await;
+        }
+    }
+    result
+}
+
 pub async fn run_job_mode(state: Arc<AppState>, cfg: DeliverConfig, mode: String) {
     state.stop_flag.store(false, Ordering::SeqCst);
     state.pause_flag.store(false, Ordering::SeqCst);
     {
         let mut st = state.status.lock().await;
         st.session_success = 0;
+        st.city_progress.clear();
     }
 
-    let result = match mode.as_str() {
-        "collect" => collect_all_keywords(state.clone(), cfg).await,
-        "deliver" => deliver_queue(state.clone(), cfg).await,
-        _ => match collect_all_keywords(state.clone(), cfg.clone()).await {
-            Ok(_) if !state.should_stop() => deliver_queue(state.clone(), cfg).await,
-            Ok(_) => Ok(()),
-            Err(e) => Err(e),
-        },
-    };
+    let targets = effective_selected_platforms(&cfg);
+    state.init_platform_tasks(&targets).await;
 
-    if let Err(err) = result {
-        state.push_log("error", err).await;
-    } else if !state.should_stop() {
-        state.push_log("ok", "当前任务已全部完成。").await;
+    if targets.len() <= 1 {
+        let mut single_cfg = cfg;
+        single_cfg.platform = targets[0].to_string();
+        let res = run_single_platform_pipeline(state.clone(), single_cfg, mode, false).await;
+        if res.is_ok() && !state.should_stop() {
+            state.push_log("ok", "当前任务已全部完成。").await;
+        }
+    } else {
+        let names: Vec<&str> = targets.iter().map(|p| platform_label(p)).collect();
+        let summary = format!("多平台并发运行中（{}）", names.join(" / "));
+        let initial_phase = if mode == "deliver" {
+            "delivering"
+        } else {
+            "collecting"
+        };
+        state.set_phase(initial_phase, summary).await;
+        state
+            .push_log(
+                "info",
+                format!(
+                    "开始多平台异步并发任务（共 {} 个平台：{}），各平台在独立后台标签页并行运行。",
+                    targets.len(),
+                    names.join("、")
+                ),
+            )
+            .await;
+
+        let mut join_set = tokio::task::JoinSet::new();
+        for plat in targets {
+            let task_state = state.clone();
+            let mut task_cfg = cfg.clone();
+            task_cfg.platform = plat.to_string();
+            let task_mode = mode.clone();
+            join_set.spawn(async move {
+                let _ = run_single_platform_pipeline(task_state, task_cfg, task_mode, true).await;
+            });
+        }
+
+        while join_set.join_next().await.is_some() {}
+
+        if !state.should_stop() {
+            state
+                .push_log(
+                    "ok",
+                    format!("多平台并发任务已全部完成（{}）。", names.join("、")),
+                )
+                .await;
+        }
     }
+
     state.set_phase("idle", "").await;
     state.refresh_counts().await;
 }
