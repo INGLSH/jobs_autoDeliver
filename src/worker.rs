@@ -487,10 +487,12 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
     let mut search_tab_id: Option<u64> = None;
     let mut session_new_total = 0usize;
 
-    let list_selector = if platform == "liepin" {
-        "div[class*='jobCardPcContainer'], div[class*='job-card-pc-container'], a[href*='/job/'], a[href*='/a/']"
-    } else {
-        "li.job-card-box, li.job-card-wrapper, a[href*='/job_detail/']"
+    let list_selector = match platform {
+        "liepin" => {
+            "div[class*='jobCardPcContainer'], div[class*='job-card-pc-container'], a[href*='/job/'], a[href*='/a/']"
+        }
+        "shixiseng" => ".intern-wrap, a[href*='/intern/'], a[href*='/s_item/']",
+        _ => "li.job-card-box, li.job-card-wrapper, a[href*='/job_detail/']",
     };
 
     {
@@ -791,6 +793,73 @@ async fn deliver_single_liepin_job(state: &Arc<AppState>, tab_id: u64) -> bool {
     true
 }
 
+/// 实习僧单岗位投递流程：投个简历 -> 确认投递（使用平台已上传简历）
+async fn deliver_single_shixiseng_job(state: &Arc<AppState>, tab_id: u64) -> bool {
+    let clickable_sel = "button, a, div[role='button'], div, span";
+
+    // 1. 等待并点击“投个简历”（超时 8 秒缺失则置顶提醒人工验证）
+    let apply_btn = wait_until_element_present(
+        state,
+        tab_id,
+        clickable_sel,
+        "实习僧「投个简历」按钮",
+        "投个简历",
+        8,
+        None,
+    )
+    .await;
+    if apply_btn.is_none() || !wait_if_paused(state).await {
+        return false;
+    }
+    let _ = state
+        .bridge
+        .call(
+            "query_selector",
+            json!({
+                "tab_id": tab_id,
+                "selector": clickable_sel,
+                "text_contains": "投个简历",
+                "action": "click"
+            }),
+            10,
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+
+    // 2. 若弹出简历选择确认弹窗，依次尝试点击“确认投递 / 确定投递 / 投递简历 / 确定”
+    let confirm_texts = ["确认投递", "确定投递", "投递简历", "发送简历", "立即投递"];
+    for _ in 0..4 {
+        if !wait_if_paused(state).await {
+            return false;
+        }
+        for label in &confirm_texts {
+            let res = state
+                .bridge
+                .call(
+                    "query_selector",
+                    json!({
+                        "tab_id": tab_id,
+                        "selector": "button, a, div, span",
+                        "text_contains": label,
+                        "action": "click"
+                    }),
+                    8,
+                )
+                .await;
+            if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+                && res.get("found").and_then(|v| v.as_bool()).unwrap_or(false)
+            {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                return true;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
+
+    // 部分岗位点击“投个简历”即直接投递成功，无二次确认弹框
+    true
+}
+
 /// 阶段 2：单标签页复用投递（支持 BOSS直聘 与 猎聘）
 pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(), String> {
     let platform = normalize_platform(&cfg.platform);
@@ -813,7 +882,11 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
             "info",
             format!(
                 "开始批量投递 [{}]：待投递 {} 个岗位，间隔 {} 秒，单标签页复用（{}）。",
-                if platform == "liepin" { "猎聘" } else { "BOSS直聘" },
+                match platform {
+                    "liepin" => "猎聘",
+                    "shixiseng" => "实习僧",
+                    _ => "BOSS直聘",
+                },
                 pending.len(),
                 cfg.interval_secs,
                 if cfg.background_tab { "后台静默" } else { "前台可见" }
@@ -917,6 +990,8 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
 
         let delivered_ok = if platform == "liepin" {
             deliver_single_liepin_job(&state, tab_id).await
+        } else if platform == "shixiseng" {
+            deliver_single_shixiseng_job(&state, tab_id).await
         } else {
             let chat_btn_selector = "a.btn-startchat, a.op-btn-chat";
             let btn_found = wait_until_element_present(

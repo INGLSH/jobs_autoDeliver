@@ -412,6 +412,111 @@
   }
 
   /**
+   * 实习僧岗位卡片扫描：提取详情页 URL、岗位名、公司与薪资并按 URL 去重
+   */
+  function scanShixisengJobsIntoMap(jobMap) {
+    const cards = document.querySelectorAll(".intern-wrap.intern-item, .intern-wrap");
+    if (cards.length > 0) {
+      for (const card of cards) {
+        const linkEl = card.querySelector(".intern-detail__job a.title, a.title, a[href*='/intern/'], a[href*='/s_item/']");
+        if (!linkEl) continue;
+        const rawHref = linkEl.getAttribute("href");
+        if (!rawHref || rawHref.startsWith("javascript:")) continue;
+
+        let fullUrl;
+        try {
+          fullUrl = new URL(rawHref, location.origin).href;
+        } catch {
+          continue;
+        }
+        const dedupKey = fullUrl.split("?")[0];
+        if (jobMap.has(dedupKey)) continue;
+
+        const companyEl = card.querySelector(".intern-detail__company a.title, .company-name, [class*='company']");
+        const salaryEl = card.querySelector(".day.font, .day, [class*='salary']");
+        const areaEl = card.querySelector(".city.ellipsis, .city");
+
+        jobMap.set(dedupKey, {
+          url: fullUrl,
+          title: decodeBossSalary(linkEl.innerText || "") || "(未命名岗位)",
+          company: companyEl ? (companyEl.innerText || "").replace(/\s+/g, " ").trim() : "",
+          salary: salaryEl ? decodeBossSalary(salaryEl.innerText || "") : "",
+          area: areaEl ? (areaEl.innerText || "").replace(/\s+/g, " ").trim() : ""
+        });
+      }
+      return;
+    }
+
+    // 兜底逻辑：直接扫描页面中指向 /intern/ 或 /s_item/ 的岗位链接
+    const links = document.querySelectorAll("a[href*='/intern/'], a[href*='/s_item/']");
+    for (const a of links) {
+      const rawHref = a.getAttribute("href");
+      if (!rawHref) continue;
+      let fullUrl;
+      try {
+        fullUrl = new URL(rawHref, location.origin).href;
+      } catch {
+        continue;
+      }
+      const dedupKey = fullUrl.split("?")[0];
+      if (jobMap.has(dedupKey)) continue;
+      jobMap.set(dedupKey, {
+        url: fullUrl,
+        title: decodeBossSalary(a.innerText || "") || "(未命名岗位)",
+        company: "",
+        salary: "",
+        area: ""
+      });
+    }
+  }
+
+  /**
+   * 实习僧采集逻辑：实习僧列表页使用 Element UI 分页（.el-pagination button.btn-next），
+   * 每页采集卡片后自动点击“下一页”，直至达到 targetCount 或到达末页。
+   */
+  async function handleCollectShixisengJobs(targetCount = 30, waitMs = 1800) {
+    const jobMap = new Map();
+    let stagnantPages = 0;
+    const maxPages = Math.max(Math.ceil(targetCount / 15) + 5, 15);
+
+    for (let pageIdx = 0; pageIdx < maxPages && jobMap.size < targetCount; pageIdx++) {
+      const beforeCount = jobMap.size;
+      window.scrollTo({ top: document.body.scrollHeight * 0.6, behavior: "smooth" });
+      await sleep(500);
+      scanShixisengJobsIntoMap(jobMap);
+
+      if (jobMap.size >= targetCount) break;
+
+      if (jobMap.size <= beforeCount && pageIdx > 0) {
+        stagnantPages += 1;
+        if (stagnantPages >= 2) break;
+      } else {
+        stagnantPages = 0;
+      }
+
+      const nextBtn =
+        document.querySelector(".el-pagination button.btn-next:not([disabled])") ||
+        document.querySelector("button.btn-next:not([disabled]):not(.disabled)");
+      if (!nextBtn || nextBtn.disabled) break;
+
+      nextBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+      nextBtn.click();
+      await sleep(waitMs);
+    }
+
+    const jobs = Array.from(jobMap.values()).slice(0, targetCount);
+    return {
+      ok: true,
+      title: document.title,
+      url: location.href,
+      target: targetCount,
+      count: jobs.length,
+      reached_bottom: jobs.length < targetCount,
+      jobs
+    };
+  }
+
+  /**
    * 动作 2：click（按 @eN 编号点击元素）
    */
   function handleClick(ref) {
@@ -630,12 +735,15 @@
 
   // 注册消息监听器：支持同步指令与异步指令（collect_jobs）
   chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
-    // 异步采集命令：根据平台自动选择猎聘翻页采集或 Boss 滚动采集
+    // 异步采集命令：根据平台自动选择 实习僧翻页 / 猎聘翻页 / Boss 滚动采集
     if (req.cmd === "collect_jobs") {
+      const isShixiseng = req.platform === "shixiseng" || location.hostname.includes("shixiseng.com");
       const isLiepin = req.platform === "liepin" || location.hostname.includes("liepin.com");
-      const task = isLiepin
-        ? handleCollectLiepinJobs(req.target || 30, req.wait_ms || 1800)
-        : handleCollectJobs(req.target || 50, req.scroll_pixels || 900, req.wait_ms || 1200);
+      const task = isShixiseng
+        ? handleCollectShixisengJobs(req.target || 30, req.wait_ms || 1800)
+        : isLiepin
+          ? handleCollectLiepinJobs(req.target || 30, req.wait_ms || 1800)
+          : handleCollectJobs(req.target || 50, req.scroll_pixels || 900, req.wait_ms || 1200);
       task
         .then((res) => sendResponse(res))
         .catch((err) => sendResponse({ ok: false, error: `岗位采集失败: ${err?.message || err}` }));

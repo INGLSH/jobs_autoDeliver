@@ -13,7 +13,10 @@ use std::path::Path;
 use std::sync::Mutex;
 
 pub const PLATFORM_BOSS: &str = "boss";
+#[allow(dead_code)]
 pub const PLATFORM_LIEPIN: &str = "liepin";
+#[allow(dead_code)]
+pub const PLATFORM_SHIXISENG: &str = "shixiseng";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PendingJobRow {

@@ -56,6 +56,26 @@ pub struct DeliverConfig {
     #[serde(default = "default_liepin_edu_level")]
     pub liepin_edu_level: String,
 
+    // ===== 实习僧专属配置 =====
+    /// 实习僧多城市名称列表（实习僧 URL 的 city 参数直接使用中文城市名，如 ["南京", "上海"]）
+    #[serde(default = "default_sxs_cities")]
+    pub sxs_cities: Vec<String>,
+    /// 实习僧自定义城市列表
+    #[serde(default)]
+    pub sxs_custom_cities: Vec<CustomCity>,
+    /// 实习僧岗位类型 type："intern" 实习 / "campus" 校招
+    #[serde(default = "default_sxs_type")]
+    pub sxs_type: String,
+    /// 实习僧学历要求 degree："" 不限 / "大专" / "本科" / "硕士" / "博士"
+    #[serde(default = "default_sxs_degree")]
+    pub sxs_degree: String,
+    /// 实习僧每周工作天数 days："" 不限 / "3" / "4" / "5"
+    #[serde(default)]
+    pub sxs_days: String,
+    /// 实习僧实习月数 months："" 不限 / "1" / "2" / "3" / "6"
+    #[serde(default)]
+    pub sxs_months: String,
+
     // ===== 通用运行参数 =====
     #[serde(default = "default_interval_secs")]
     pub interval_secs: u64,
@@ -82,6 +102,15 @@ fn default_liepin_work_year() -> String {
 }
 fn default_liepin_edu_level() -> String {
     "040".to_string()
+}
+fn default_sxs_cities() -> Vec<String> {
+    vec!["南京".to_string()]
+}
+fn default_sxs_type() -> String {
+    "intern".to_string()
+}
+fn default_sxs_degree() -> String {
+    "本科".to_string()
 }
 fn default_interval_secs() -> u64 {
     2
@@ -112,6 +141,12 @@ impl Default for DeliverConfig {
             liepin_pub_time: default_liepin_pub_time(),
             liepin_work_year: default_liepin_work_year(),
             liepin_edu_level: default_liepin_edu_level(),
+            sxs_cities: default_sxs_cities(),
+            sxs_custom_cities: Vec::new(),
+            sxs_type: default_sxs_type(),
+            sxs_degree: default_sxs_degree(),
+            sxs_days: String::new(),
+            sxs_months: String::new(),
             interval_secs: default_interval_secs(),
             daily_limit: default_daily_limit(),
             background_tab: default_background_tab(),
@@ -139,6 +174,7 @@ pub struct JobItem {
 pub fn normalize_platform(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "liepin" => "liepin",
+        "shixiseng" => "shixiseng",
         _ => "boss",
     }
 }
@@ -148,6 +184,10 @@ pub fn city_display_name(platform: &str, cfg: &DeliverConfig, code: &str) -> Str
     let c = code.trim();
     if c.is_empty() {
         return "不限城市".to_string();
+    }
+
+    if normalize_platform(platform) == "shixiseng" {
+        return c.to_string();
     }
 
     if normalize_platform(platform) == "liepin" {
@@ -268,10 +308,10 @@ pub fn merged_positions(cfg: &DeliverConfig) -> String {
 }
 
 pub fn effective_cities(platform: &str, cfg: &DeliverConfig) -> Vec<String> {
-    let src = if normalize_platform(platform) == "liepin" {
-        &cfg.liepin_cities
-    } else {
-        &cfg.cities
+    let src = match normalize_platform(platform) {
+        "liepin" => &cfg.liepin_cities,
+        "shixiseng" => &cfg.sxs_cities,
+        _ => &cfg.cities,
     };
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -292,10 +332,49 @@ pub fn effective_cities(platform: &str, cfg: &DeliverConfig) -> Vec<String> {
 
 /// 根据当前平台构造搜索页完整 URL
 pub fn build_search_url(platform: &str, cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {
-    if normalize_platform(platform) == "liepin" {
-        return build_liepin_search_url(cfg, city_code, keyword);
+    match normalize_platform(platform) {
+        "liepin" => build_liepin_search_url(cfg, city_code, keyword),
+        "shixiseng" => build_shixiseng_search_url(cfg, city_code, keyword),
+        _ => build_boss_search_url(cfg, city_code, keyword),
     }
-    build_boss_search_url(cfg, city_code, keyword)
+}
+
+/// 构造实习僧搜索页 URL：
+/// https://www.shixiseng.com/interns?page=1&type=intern&keyword=...&city=...&degree=...&days=...&months=...
+pub fn build_shixiseng_search_url(cfg: &DeliverConfig, city_name: &str, keyword: &str) -> String {
+    let mut params: Vec<String> = vec!["page=1".to_string()];
+
+    let sxs_type = cfg.sxs_type.trim();
+    if !sxs_type.is_empty() {
+        params.push(format!("type={}", urlencoding::encode(sxs_type)));
+    }
+
+    let kw = keyword.trim();
+    if !kw.is_empty() {
+        params.push(format!("keyword={}", urlencoding::encode(kw)));
+    }
+
+    let city = city_name.trim();
+    if !city.is_empty() && city != "全国" {
+        params.push(format!("city={}", urlencoding::encode(city)));
+    }
+
+    let deg = cfg.sxs_degree.trim();
+    if !deg.is_empty() {
+        params.push(format!("degree={}", urlencoding::encode(deg)));
+    }
+
+    let days = cfg.sxs_days.trim();
+    if !days.is_empty() {
+        params.push(format!("days={}", urlencoding::encode(days)));
+    }
+
+    let months = cfg.sxs_months.trim();
+    if !months.is_empty() {
+        params.push(format!("months={}", urlencoding::encode(months)));
+    }
+
+    format!("https://www.shixiseng.com/interns?{}", params.join("&"))
 }
 
 pub fn build_boss_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {
@@ -424,6 +503,28 @@ mod tests {
         assert_eq!(
             build_search_url("liepin", &cfg, "060020", "AI应用开发"),
             "https://www.liepin.com/zhaopin/?key=AI%E5%BA%94%E7%94%A8%E5%BC%80%E5%8F%91&dq=060020&city=060020&pubTime=3&workYearCode=0$1&eduLevel=040&scene=condition"
+        );
+    }
+
+    #[test]
+    fn test_build_shixiseng_search_url() {
+        let cfg = DeliverConfig {
+            platform: "shixiseng".to_string(),
+            sxs_cities: vec!["北京".to_string()],
+            sxs_type: "intern".to_string(),
+            sxs_degree: "本科".to_string(),
+            sxs_days: "4".to_string(),
+            sxs_months: "3".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_search_url("shixiseng", &cfg, "北京", "算法实习生"),
+            "https://www.shixiseng.com/interns?page=1&type=intern&keyword=%E7%AE%97%E6%B3%95%E5%AE%9E%E4%B9%A0%E7%94%9F&city=%E5%8C%97%E4%BA%AC&degree=%E6%9C%AC%E7%A7%91&days=4&months=3"
+        );
+        // 选择“全国”时不传 city 参数
+        assert_eq!(
+            build_search_url("shixiseng", &cfg, "全国", "Python"),
+            "https://www.shixiseng.com/interns?page=1&type=intern&keyword=Python&degree=%E6%9C%AC%E7%A7%91&days=4&months=3"
         );
     }
 }

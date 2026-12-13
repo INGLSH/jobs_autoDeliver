@@ -211,10 +211,10 @@ async fn api_launch_browser(
     Json(req): Json<LaunchReq>,
 ) -> Json<Value> {
     let platform = normalize_platform(req.platform.as_deref().unwrap_or("boss"));
-    let start_url = if platform == "liepin" {
-        "https://www.liepin.com/zhaopin/"
-    } else {
-        "https://www.zhipin.com/web/geek/jobs"
+    let start_url = match platform {
+        "liepin" => "https://www.liepin.com/zhaopin/",
+        "shixiseng" => "https://www.shixiseng.com/interns",
+        _ => "https://www.zhipin.com/web/geek/jobs",
     };
     match browser::launch_browser_with_extension(&req.browser, start_url) {
         Ok(msg) => {
