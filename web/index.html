@@ -62,6 +62,7 @@
     .brand-title-wrap { display: flex; align-items: center; gap: 10px; }
     .nav-tabs {
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 4px;
       padding: 3px;
@@ -690,6 +691,7 @@
               <button id="platSxs" type="button" class="nav-tab" onclick="switchPlatform('shixiseng')">实习僧</button>
               <button id="platJob51" type="button" class="nav-tab" onclick="switchPlatform('job51')">51job</button>
               <button id="platZhilian" type="button" class="nav-tab" onclick="switchPlatform('zhilian')">智联招聘</button>
+              <button id="platNowcoder" type="button" class="nav-tab" onclick="switchPlatform('nowcoder')">牛客网</button>
             </div>
           </div>
 
@@ -926,6 +928,18 @@
             </div>
           </div>
 
+          <!-- 牛客网专属筛选 -->
+          <div id="nowcoderFilters" class="view-hidden">
+            <div class="field">
+              <div class="field-head"><span class="field-label">招聘通道（recruitType）</span></div>
+              <div class="chip-group">
+                <label class="chip"><input type="radio" name="ncRecruitType" value="2" onchange="updateUrlPreview()" /> 实习</label>
+                <label class="chip"><input type="radio" name="ncRecruitType" value="1" onchange="updateUrlPreview()" /> 校招</label>
+                <label class="chip"><input type="radio" name="ncRecruitType" value="3" onchange="updateUrlPreview()" /> 社招</label>
+              </div>
+            </div>
+          </div>
+
           <div class="field">
             <div class="field-head"><span class="field-label">搜索 URL 预览</span></div>
             <div id="urlPreview" class="url-box"></div>
@@ -980,6 +994,12 @@
           <div id="zhilianResumeNote" class="field view-hidden">
             <div class="task-strip" style="margin-bottom:0;">
               智联招聘投递流程：申请职位 / 立即投递 → 确认投递（直接使用平台默认简历，已投递岗位自动跳过）。
+            </div>
+          </div>
+
+          <div id="nowcoderResumeNote" class="field view-hidden">
+            <div class="task-strip" style="margin-bottom:0;">
+              牛客网投递流程：立即申请 → 确认投递（直接使用牛客默认在线/附件简历，已投递岗位自动跳过）。
             </div>
           </div>
 
@@ -1168,17 +1188,21 @@
       { name: "郑州", code: "719" }
     ];
 
+    const BUILTIN_NOWCODER_CITIES = BUILTIN_SXS_CITIES;
+
     let currentPlatform = "boss";
     let bossSelectedCities = ["101190100"];
     let liepinSelectedCities = ["060020"];
     let sxsSelectedCities = ["南京"];
     let job51SelectedCities = ["070200"];
     let zhilianSelectedCities = ["635"];
+    let nowcoderSelectedCities = ["南京"];
     let bossCustomCities = [];
     let liepinCustomCities = [];
     let sxsCustomCities = [];
     let job51CustomCities = [];
     let zhilianCustomCities = [];
+    let nowcoderCustomCities = [];
     let cachedExtDir = "";
     let lastLogCount = 0;
     let isCurrentlyPaused = false;
@@ -1191,6 +1215,7 @@
       if (currentPlatform === "shixiseng") return BUILTIN_SXS_CITIES;
       if (currentPlatform === "job51") return BUILTIN_JOB51_CITIES;
       if (currentPlatform === "zhilian") return BUILTIN_ZHILIAN_CITIES;
+      if (currentPlatform === "nowcoder") return BUILTIN_NOWCODER_CITIES;
       return BUILTIN_BOSS_CITIES;
     }
 
@@ -1199,6 +1224,7 @@
       if (currentPlatform === "shixiseng") return sxsCustomCities;
       if (currentPlatform === "job51") return job51CustomCities;
       if (currentPlatform === "zhilian") return zhilianCustomCities;
+      if (currentPlatform === "nowcoder") return nowcoderCustomCities;
       return bossCustomCities;
     }
 
@@ -1210,13 +1236,14 @@
       else if (currentPlatform === "shixiseng") sxsSelectedCities = checked;
       else if (currentPlatform === "job51") job51SelectedCities = checked;
       else if (currentPlatform === "zhilian") zhilianSelectedCities = checked;
+      else if (currentPlatform === "nowcoder") nowcoderSelectedCities = checked;
       else bossSelectedCities = checked;
     }
 
     function switchPlatform(platform) {
       if (platform === currentPlatform) return;
       syncSelectedCitiesFromDom();
-      currentPlatform = ["boss", "liepin", "shixiseng", "job51", "zhilian"].includes(platform) ? platform : "boss";
+      currentPlatform = ["boss", "liepin", "shixiseng", "job51", "zhilian", "nowcoder"].includes(platform) ? platform : "boss";
       applyPlatformView();
       pollStatus();
       if (!document.getElementById("viewPending").classList.contains("view-hidden")) {
@@ -1230,24 +1257,28 @@
       const isSxs = currentPlatform === "shixiseng";
       const isJob51 = currentPlatform === "job51";
       const isZhilian = currentPlatform === "zhilian";
+      const isNowcoder = currentPlatform === "nowcoder";
       document.getElementById("platBoss").classList.toggle("active", isBoss);
       document.getElementById("platLiepin").classList.toggle("active", isLiepin);
       document.getElementById("platSxs").classList.toggle("active", isSxs);
       document.getElementById("platJob51").classList.toggle("active", isJob51);
       document.getElementById("platZhilian").classList.toggle("active", isZhilian);
+      document.getElementById("platNowcoder").classList.toggle("active", isNowcoder);
       document.getElementById("bossFilters").classList.toggle("view-hidden", !isBoss);
       document.getElementById("liepinFilters").classList.toggle("view-hidden", !isLiepin);
       document.getElementById("sxsFilters").classList.toggle("view-hidden", !isSxs);
       document.getElementById("job51Filters").classList.toggle("view-hidden", !isJob51);
       document.getElementById("zhilianFilters").classList.toggle("view-hidden", !isZhilian);
+      document.getElementById("nowcoderFilters").classList.toggle("view-hidden", !isNowcoder);
       document.getElementById("bossResumeFields").classList.toggle("view-hidden", !isBoss);
       document.getElementById("liepinResumeNote").classList.toggle("view-hidden", !isLiepin);
       document.getElementById("sxsResumeNote").classList.toggle("view-hidden", !isSxs);
       document.getElementById("job51ResumeNote").classList.toggle("view-hidden", !isJob51);
       document.getElementById("zhilianResumeNote").classList.toggle("view-hidden", !isZhilian);
+      document.getElementById("nowcoderResumeNote").classList.toggle("view-hidden", !isNowcoder);
 
-      document.getElementById("newCityCode").placeholder = isSxs
-        ? "实习僧直接填城市名（留空同左）"
+      document.getElementById("newCityCode").placeholder = (isSxs || isNowcoder)
+        ? "直接填城市名（留空同左）"
         : isLiepin
           ? "猎聘城市代码（如 060020）"
           : isJob51
@@ -1264,7 +1295,9 @@
             ? job51SelectedCities
             : isZhilian
               ? zhilianSelectedCities
-              : bossSelectedCities;
+              : isNowcoder
+                ? nowcoderSelectedCities
+                : bossSelectedCities;
       renderCityChips(selected);
     }
 
@@ -1474,7 +1507,9 @@
       const nameEl = document.getElementById("newCityName");
       const codeEl = document.getElementById("newCityCode");
       const name = nameEl.value.trim();
-      const code = currentPlatform === "shixiseng" ? (codeEl.value.trim() || name) : codeEl.value.trim();
+      const code = (currentPlatform === "shixiseng" || currentPlatform === "nowcoder")
+        ? (codeEl.value.trim() || name)
+        : codeEl.value.trim();
       if (!name || !code) {
         showError("请填写自定义城市名称和城市代码。");
         return;
@@ -1493,7 +1528,9 @@
             ? job51SelectedCities
             : currentPlatform === "zhilian"
               ? zhilianSelectedCities
-              : bossSelectedCities;
+              : currentPlatform === "nowcoder"
+                ? nowcoderSelectedCities
+                : bossSelectedCities;
       sel.push(code);
       nameEl.value = "";
       codeEl.value = "";
@@ -1521,6 +1558,10 @@
         zhilianCustomCities = zhilianCustomCities.filter(c => c.code !== code);
         zhilianSelectedCities = zhilianSelectedCities.filter(v => v !== code);
         renderCityChips(zhilianSelectedCities);
+      } else if (currentPlatform === "nowcoder") {
+        nowcoderCustomCities = nowcoderCustomCities.filter(c => c.code !== code);
+        nowcoderSelectedCities = nowcoderSelectedCities.filter(v => v !== code);
+        renderCityChips(nowcoderSelectedCities);
       } else {
         bossCustomCities = bossCustomCities.filter(c => c.code !== code);
         bossSelectedCities = bossSelectedCities.filter(v => v !== code);
@@ -1556,6 +1597,7 @@
       const j51WorkyearEl = document.querySelector('input[name="j51Workyear"]:checked');
       const zlEduEl = document.querySelector('input[name="zlEdu"]:checked');
       const zlWorkexpEl = document.querySelector('input[name="zlWorkexp"]:checked');
+      const ncRtEl = document.querySelector('input[name="ncRecruitType"]:checked');
 
       return {
         platform: currentPlatform,
@@ -1589,6 +1631,9 @@
         zhilian_custom_cities: zhilianCustomCities,
         zhilian_edu: zlEduEl ? zlEduEl.value : "",
         zhilian_workexp: zlWorkexpEl ? zlWorkexpEl.value : "",
+        nowcoder_cities: uniqueList(nowcoderSelectedCities),
+        nowcoder_custom_cities: nowcoderCustomCities,
+        nowcoder_recruit_type: ncRtEl ? ncRtEl.value : "2",
         interval_secs: parseInt(document.getElementById("intervalSecs").value, 10) || 2,
         daily_limit: (() => {
           const v = parseInt(document.getElementById("dailyLimit").value, 10);
@@ -1599,17 +1644,19 @@
     }
 
     function applyConfigToForm(cfg) {
-      currentPlatform = ["boss", "liepin", "shixiseng", "job51", "zhilian"].includes(cfg.platform) ? cfg.platform : "boss";
+      currentPlatform = ["boss", "liepin", "shixiseng", "job51", "zhilian", "nowcoder"].includes(cfg.platform) ? cfg.platform : "boss";
       bossCustomCities = Array.isArray(cfg.custom_cities) ? cfg.custom_cities : [];
       liepinCustomCities = Array.isArray(cfg.liepin_custom_cities) ? cfg.liepin_custom_cities : [];
       sxsCustomCities = Array.isArray(cfg.sxs_custom_cities) ? cfg.sxs_custom_cities : [];
       job51CustomCities = Array.isArray(cfg.job51_custom_cities) ? cfg.job51_custom_cities : [];
       zhilianCustomCities = Array.isArray(cfg.zhilian_custom_cities) ? cfg.zhilian_custom_cities : [];
+      nowcoderCustomCities = Array.isArray(cfg.nowcoder_custom_cities) ? cfg.nowcoder_custom_cities : [];
       bossSelectedCities = uniqueList(cfg.cities || []);
       liepinSelectedCities = uniqueList(cfg.liepin_cities || ["060020"]);
       sxsSelectedCities = uniqueList(cfg.sxs_cities || ["南京"]);
       job51SelectedCities = uniqueList(cfg.job51_cities || ["070200"]);
       zhilianSelectedCities = uniqueList(cfg.zhilian_cities || ["635"]);
+      nowcoderSelectedCities = uniqueList(cfg.nowcoder_cities || ["南京"]);
 
       document.getElementById("keywords").value = cfg.keywords || "";
       document.getElementById("perKeywordCount").value = cfg.per_keyword_count || 30;
@@ -1660,6 +1707,8 @@
       if (zlE) zlE.checked = true;
       const zlW = document.querySelector(`input[name="zlWorkexp"][value="${cfg.zhilian_workexp ?? ""}"]`);
       if (zlW) zlW.checked = true;
+      const ncRt = document.querySelector(`input[name="ncRecruitType"][value="${cfg.nowcoder_recruit_type ?? "2"}"]`);
+      if (ncRt) ncRt.checked = true;
 
       applyPlatformView();
     }
@@ -1676,7 +1725,9 @@
             ? cfg.job51_cities
             : currentPlatform === "zhilian"
               ? cfg.zhilian_cities
-              : cfg.cities;
+              : currentPlatform === "nowcoder"
+                ? cfg.nowcoder_cities
+                : cfg.cities;
       document.getElementById("cityCountTag").textContent = activeCities.length ? `已选 ${activeCities.length} 城` : "不限";
 
       let url;
@@ -1715,6 +1766,18 @@
         url = params.length
           ? `https://www.zhaopin.com/sou/jl${encodeURIComponent(jl)}/p1?` + params.join("&")
           : `https://www.zhaopin.com/sou/jl${encodeURIComponent(jl)}/p1`;
+      } else if (currentPlatform === "nowcoder") {
+        const rt = cfg.nowcoder_recruit_type || "2";
+        const base = rt === "1"
+          ? "https://www.nowcoder.com/jobs/school/jobs"
+          : rt === "3"
+            ? "https://www.nowcoder.com/jobs/fulltime/center"
+            : "https://www.nowcoder.com/jobs/intern/center";
+        const firstCity = activeCities[0] || "";
+        const params = ["recruitType=" + rt];
+        if (firstCity && firstCity !== "全国") params.push("city=" + encodeURIComponent(firstCity));
+        if (firstKw) params.push("query=" + encodeURIComponent(firstKw));
+        url = base + "?" + params.join("&");
       } else {
         const allPos = uniqueList([...cfg.positions, ...splitCodes(cfg.position_custom)]);
         document.getElementById("degreeCountTag").textContent = cfg.degree.length ? `已选 ${cfg.degree.length} 项` : "不限";

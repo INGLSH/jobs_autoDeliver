@@ -494,6 +494,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
         "shixiseng" => ".intern-wrap, a[href*='/intern/'], a[href*='/s_item/']",
         "job51" => ".joblist-item, .j_joblist .e, a[href*='/pc/jobdetail'], a[href*='jobs.51job.com/']",
         "zhilian" => "div.joblist-box__item, a.jobinfo__name, a[href*='jobdetail/']",
+        "nowcoder" => ".job-card-item, a[href*='/jobs/detail/']",
         _ => "li.job-card-box, li.job-card-wrapper, a[href*='/job_detail/']",
     };
 
@@ -755,7 +756,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                 .bridge
                 .call(
                     "collect_jobs",
-                    json!({ "tab_id": tab_id, "target": per_kw, "platform": platform }),
+                    json!({ "tab_id": tab_id, "target": per_kw, "platform": platform, "keyword": kw }),
                     timeout_secs,
                 )
                 .await;
@@ -1208,6 +1209,92 @@ async fn deliver_single_zhilian_job(state: &Arc<AppState>, tab_id: u64) -> bool 
     true
 }
 
+/// 牛客网单岗位投递流程（原生 Chrome 实测按钮为 button.el-button--primary 「立即申请」）：
+/// 检测已投递/已申请 -> 点击「立即申请/立即投递」 -> 如有简历确认弹窗点击「确认投递/确定」
+async fn deliver_single_nowcoder_job(state: &Arc<AppState>, tab_id: u64) -> bool {
+    let apply_sel = "button.el-button--primary, button, a, div[role='button'], span";
+
+    for done_txt in ["已投递", "已申请"] {
+        let check = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": "button, span, div",
+                    "text_contains": done_txt,
+                    "action": "check"
+                }),
+                6,
+            )
+            .await;
+        if check.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+            && check.get("found").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            state
+                .push_log("info", "该岗位在牛客网已投递，已同步写入去重库并跳过。")
+                .await;
+            return true;
+        }
+    }
+
+    let btn = wait_until_element_present(
+        state,
+        tab_id,
+        apply_sel,
+        "牛客网「立即申请」按钮",
+        "立即申请",
+        8,
+        None,
+    )
+    .await;
+    if btn.is_none() || !wait_if_paused(state).await {
+        return false;
+    }
+
+    for txt in ["立即申请", "立即投递", "投递简历"] {
+        let res = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": apply_sel,
+                    "text_contains": txt,
+                    "action": "click"
+                }),
+                10,
+            )
+            .await;
+        if res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            break;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    for label in ["确认投递", "立即投递", "确定", "提交"] {
+        let res = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": ".el-dialog button, button, a",
+                    "text_contains": label,
+                    "action": "click"
+                }),
+                6,
+            )
+            .await;
+        if res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            break;
+        }
+    }
+
+    true
+}
+
 /// 阶段 2：单标签页复用投递（支持 BOSS直聘 与 猎聘）
 pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(), String> {
     let platform = normalize_platform(&cfg.platform);
@@ -1235,6 +1322,7 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                     "shixiseng" => "实习僧",
                     "job51" => "前程无忧 51job",
                     "zhilian" => "智联招聘",
+                    "nowcoder" => "牛客网",
                     _ => "BOSS直聘",
                 },
                 pending.len(),
@@ -1346,6 +1434,8 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
             deliver_single_job51_job(&state, tab_id).await
         } else if platform == "zhilian" {
             deliver_single_zhilian_job(&state, tab_id).await
+        } else if platform == "nowcoder" {
+            deliver_single_nowcoder_job(&state, tab_id).await
         } else {
             let chat_btn_selector = "a.btn-startchat, a.op-btn-chat";
             let btn_found = wait_until_element_present(

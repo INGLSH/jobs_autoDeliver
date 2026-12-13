@@ -105,6 +105,16 @@ pub struct DeliverConfig {
     #[serde(default)]
     pub zhilian_workexp: String,
 
+    // ===== 牛客网专属配置 =====
+    /// 牛客网多城市名称列表（直接使用中文城市名，如 ["南京", "上海"]）
+    #[serde(default = "default_nowcoder_cities")]
+    pub nowcoder_cities: Vec<String>,
+    #[serde(default)]
+    pub nowcoder_custom_cities: Vec<CustomCity>,
+    /// 牛客网招聘通道 recruitType："2" 实习 / "1" 校招 / "3" 社招
+    #[serde(default = "default_nowcoder_recruit_type")]
+    pub nowcoder_recruit_type: String,
+
     // ===== 通用运行参数 =====
     #[serde(default = "default_interval_secs")]
     pub interval_secs: u64,
@@ -146,6 +156,12 @@ fn default_job51_cities() -> Vec<String> {
 }
 fn default_zhilian_cities() -> Vec<String> {
     vec!["635".to_string()]
+}
+fn default_nowcoder_cities() -> Vec<String> {
+    vec!["南京".to_string()]
+}
+fn default_nowcoder_recruit_type() -> String {
+    "2".to_string()
 }
 fn default_interval_secs() -> u64 {
     2
@@ -191,6 +207,9 @@ impl Default for DeliverConfig {
             zhilian_custom_cities: Vec::new(),
             zhilian_edu: String::new(),
             zhilian_workexp: String::new(),
+            nowcoder_cities: default_nowcoder_cities(),
+            nowcoder_custom_cities: Vec::new(),
+            nowcoder_recruit_type: default_nowcoder_recruit_type(),
             interval_secs: default_interval_secs(),
             daily_limit: default_daily_limit(),
             background_tab: default_background_tab(),
@@ -221,6 +240,7 @@ pub fn normalize_platform(raw: &str) -> &'static str {
         "shixiseng" => "shixiseng",
         "job51" | "51job" => "job51",
         "zhilian" => "zhilian",
+        "nowcoder" => "nowcoder",
         _ => "boss",
     }
 }
@@ -232,7 +252,7 @@ pub fn city_display_name(platform: &str, cfg: &DeliverConfig, code: &str) -> Str
         return "不限城市".to_string();
     }
 
-    if normalize_platform(platform) == "shixiseng" {
+    if matches!(normalize_platform(platform), "shixiseng" | "nowcoder") {
         return c.to_string();
     }
 
@@ -425,6 +445,7 @@ pub fn effective_cities(platform: &str, cfg: &DeliverConfig) -> Vec<String> {
         "shixiseng" => &cfg.sxs_cities,
         "job51" => &cfg.job51_cities,
         "zhilian" => &cfg.zhilian_cities,
+        "nowcoder" => &cfg.nowcoder_cities,
         _ => &cfg.cities,
     };
     let mut seen = HashSet::new();
@@ -451,8 +472,35 @@ pub fn build_search_url(platform: &str, cfg: &DeliverConfig, city_code: &str, ke
         "shixiseng" => build_shixiseng_search_url(cfg, city_code, keyword),
         "job51" => build_job51_search_url(cfg, city_code, keyword),
         "zhilian" => build_zhilian_search_url(cfg, city_code, keyword),
+        "nowcoder" => build_nowcoder_search_url(cfg, city_code, keyword),
         _ => build_boss_search_url(cfg, city_code, keyword),
     }
+}
+
+/// 构造牛客网搜索页 URL（支持 实习=2 / 校招=1 / 社招=3）：
+/// https://www.nowcoder.com/jobs/intern/center?recruitType=2&city=南京&query=Python
+pub fn build_nowcoder_search_url(cfg: &DeliverConfig, city_name: &str, keyword: &str) -> String {
+    let rt = match cfg.nowcoder_recruit_type.trim() {
+        "1" => "1",
+        "3" => "3",
+        _ => "2",
+    };
+    let base = match rt {
+        "1" => "https://www.nowcoder.com/jobs/school/jobs",
+        "3" => "https://www.nowcoder.com/jobs/fulltime/center",
+        _ => "https://www.nowcoder.com/jobs/intern/center",
+    };
+
+    let mut params = vec![format!("recruitType={}", rt)];
+    let city = city_name.trim();
+    if !city.is_empty() && city != "全国" {
+        params.push(format!("city={}", urlencoding::encode(city)));
+    }
+    let kw = keyword.trim();
+    if !kw.is_empty() {
+        params.push(format!("query={}", urlencoding::encode(kw)));
+    }
+    format!("{}?{}", base, params.join("&"))
 }
 
 /// 构造智联招聘搜索页 URL：
@@ -732,6 +780,21 @@ mod tests {
         assert_eq!(
             build_search_url("zhilian", &cfg, "635", "Python"),
             "https://www.zhaopin.com/sou/jl635/p1?kw=Python&el=4&we=0000"
+        );
+    }
+
+    #[test]
+    fn test_build_nowcoder_search_url() {
+        let cfg = DeliverConfig {
+            platform: "nowcoder".to_string(),
+            nowcoder_cities: vec!["南京".to_string()],
+            nowcoder_recruit_type: "2".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(city_display_name("nowcoder", &cfg, "南京"), "南京");
+        assert_eq!(
+            build_search_url("nowcoder", &cfg, "南京", "AI算法"),
+            "https://www.nowcoder.com/jobs/intern/center?recruitType=2&city=%E5%8D%97%E4%BA%AC&query=AI%E7%AE%97%E6%B3%95"
         );
     }
 }

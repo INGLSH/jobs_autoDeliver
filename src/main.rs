@@ -216,6 +216,7 @@ async fn api_launch_browser(
         "shixiseng" => "https://www.shixiseng.com/interns",
         "job51" => "https://we.51job.com/pc/search",
         "zhilian" => "https://www.zhaopin.com/sou/jl635/p1",
+        "nowcoder" => "https://www.nowcoder.com/jobs/intern/center",
         _ => "https://www.zhipin.com/web/geek/jobs",
     };
     match browser::launch_browser_with_extension(&req.browser, start_url) {

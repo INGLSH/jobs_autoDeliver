@@ -514,6 +514,117 @@
   }
 
   /**
+   * 牛客网岗位卡片扫描与 Element UI 翻页采集（已通过原生 Chrome 实测确认选择器）
+   */
+  function scanNowcoderJobsIntoMap(jobMap) {
+    const cards = document.querySelectorAll(".job-card-item");
+    if (cards.length > 0) {
+      for (const card of cards) {
+        const linkEl = card.querySelector("a[href*='/jobs/detail/']");
+        if (!linkEl) continue;
+        const rawHref = linkEl.getAttribute("href");
+        if (!rawHref) continue;
+        let fullUrl;
+        try {
+          fullUrl = new URL(rawHref, location.origin).href;
+        } catch {
+          continue;
+        }
+        const dedupKey = fullUrl.split("?")[0];
+        if (jobMap.has(dedupKey)) continue;
+
+        const titleEl = card.querySelector(".job-name") || linkEl;
+        const salaryEl = card.querySelector(".job-salary");
+        const companyEl =
+          card.querySelector(".company-name, [class*='company-name'], .line-two a, .line-two span");
+
+        jobMap.set(dedupKey, {
+          url: fullUrl,
+          title: (titleEl.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
+          company: companyEl ? (companyEl.innerText || "").replace(/\s+/g, " ").trim() : "",
+          salary: salaryEl ? (salaryEl.innerText || "").replace(/\s+/g, " ").trim() : "",
+          area: ""
+        });
+      }
+      return;
+    }
+
+    const links = document.querySelectorAll("a[href*='/jobs/detail/']");
+    for (const a of links) {
+      const rawHref = a.getAttribute("href");
+      if (!rawHref) continue;
+      let fullUrl;
+      try {
+        fullUrl = new URL(rawHref, location.origin).href;
+      } catch {
+        continue;
+      }
+      const dedupKey = fullUrl.split("?")[0];
+      if (jobMap.has(dedupKey)) continue;
+      jobMap.set(dedupKey, {
+        url: fullUrl,
+        title: (a.innerText || "").replace(/\s+/g, " ").trim().slice(0, 40) || "(未命名岗位)",
+        company: "",
+        salary: "",
+        area: ""
+      });
+    }
+  }
+
+  async function handleCollectNowcoderJobs(targetCount = 30, waitMs = 1800, keyword = "") {
+    // 若搜索页输入框未自动带入关键词，自动填入并按回车触发前端搜索
+    if (keyword) {
+      const searchInput = document.querySelector("input[placeholder*='请输入公司名或职位名搜索']");
+      if (searchInput && (searchInput.value || "").trim() !== keyword.trim()) {
+        setElementText(searchInput, keyword.trim());
+        searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+        searchInput.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+        await sleep(1600);
+      }
+    }
+
+    const jobMap = new Map();
+    let stagnantPages = 0;
+    const maxPages = Math.max(Math.ceil(targetCount / 20) + 4, 12);
+
+    for (let pageIdx = 0; pageIdx < maxPages && jobMap.size < targetCount; pageIdx++) {
+      const beforeCount = jobMap.size;
+      window.scrollTo({ top: document.body.scrollHeight * 0.6, behavior: "smooth" });
+      await sleep(500);
+      scanNowcoderJobsIntoMap(jobMap);
+
+      if (jobMap.size >= targetCount) break;
+      if (jobMap.size <= beforeCount && pageIdx > 0) {
+        stagnantPages += 1;
+        if (stagnantPages >= 2) break;
+      } else {
+        stagnantPages = 0;
+      }
+
+      const nextBtn =
+        document.querySelector(".el-pagination button.btn-next:not([disabled])") ||
+        document.querySelector("button.btn-next:not([disabled]):not(.disabled)");
+      if (!nextBtn || nextBtn.disabled) break;
+
+      nextBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+      nextBtn.click();
+      await sleep(waitMs);
+    }
+
+    const jobs = Array.from(jobMap.values()).slice(0, targetCount);
+    return {
+      ok: true,
+      ext_version: "0.2.6",
+      title: document.title,
+      url: location.href,
+      target: targetCount,
+      count: jobs.length,
+      reached_bottom: jobs.length < targetCount,
+      jobs
+    };
+  }
+
+  /**
    * 猎聘岗位卡片扫描：提取详情页 URL、岗位名称、公司与薪资并按 URL 去重
    */
   function scanLiepinJobsIntoMap(jobMap) {
@@ -1136,6 +1247,7 @@
       const isLiepin = req.platform === "liepin" || location.hostname.includes("liepin.com");
       const isJob51 = req.platform === "job51" || location.hostname.includes("51job.com");
       const isZhilian = req.platform === "zhilian" || location.hostname.includes("zhaopin.com");
+      const isNowcoder = req.platform === "nowcoder" || location.hostname.includes("nowcoder.com");
       const task = isShixiseng
         ? handleCollectShixisengJobs(req.target || 30, req.wait_ms || 1200, req.single_page !== false)
         : isLiepin
@@ -1144,7 +1256,9 @@
             ? handleCollectJob51Jobs(req.target || 30, req.wait_ms || 1800)
             : isZhilian
               ? handleCollectZhilianJobs(req.target || 30, req.wait_ms || 1800)
-              : handleCollectJobs(req.target || 50, req.scroll_pixels || 900, req.wait_ms || 1200);
+              : isNowcoder
+                ? handleCollectNowcoderJobs(req.target || 30, req.wait_ms || 1800, req.keyword || "")
+                : handleCollectJobs(req.target || 50, req.scroll_pixels || 900, req.wait_ms || 1200);
       task
         .then((res) => sendResponse(res))
         .catch((err) => sendResponse({ ok: false, error: `岗位采集失败: ${err?.message || err}` }));
