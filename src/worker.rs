@@ -10,7 +10,7 @@ use crate::bridge::BrowserBridge;
 use crate::browser::log_file_path;
 use crate::config::{
     DeliverConfig, JobItem, build_search_url, build_shixiseng_search_url_page, city_display_name,
-    decode_boss_salary, effective_cities, normalize_platform, split_keywords,
+    decode_boss_salary, effective_cities, normalize_platform, parse_job51_url, split_keywords,
 };
 use crate::db::{JobDb, PLATFORM_BOSS};
 use base64::Engine;
@@ -492,7 +492,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
             "div[class*='jobCardPcContainer'], div[class*='job-card-pc-container'], a[href*='/job/'], a[href*='/a/']"
         }
         "shixiseng" => ".intern-wrap, a[href*='/intern/'], a[href*='/s_item/']",
-        "job51" => ".joblist-item, .j_joblist .e, a[href*='/pc/jobdetail'], a[href*='jobs.51job.com/']",
+        "job51" => ".joblist-item, span.jname, .j_joblist .e",
         "zhilian" => "div.joblist-box__item, a.jobinfo__name, a[href*='jobdetail/']",
         "nowcoder" => ".job-card-item, a[href*='/jobs/detail/']",
         _ => "li.job-card-box, li.job-card-wrapper, a[href*='/job_detail/']",
@@ -1041,9 +1041,158 @@ async fn deliver_single_shixiseng_job(state: &Arc<AppState>, tab_id: u64) -> boo
     true
 }
 
-/// 前程无忧 51job 单岗位投递流程：检测已申请状态 -> 点击“申请职位/立即申请” -> 处理确认/外部跳转弹窗
+enum Job51DeliverOutcome {
+    Delivered,
+    Skipped,
+    DailyLimit,
+    Abort,
+}
+
+/// 前程无忧 51job 搜索列表页单卡片直投：
+/// 直接在 we.51job.com/pc/search 页面定位岗位卡片并点击 `button.btn.apply[trace-name="申请职位-职位下"]`（“投递”）
+async fn deliver_job51_search_card(
+    state: &Arc<AppState>,
+    tab_id: u64,
+    job_id: &str,
+    title: &str,
+    company: &str,
+    target_page: usize,
+) -> Job51DeliverOutcome {
+    for attempt in 0..2 {
+        let res = state
+            .bridge
+            .call(
+                "apply_job51_card",
+                json!({
+                    "tab_id": tab_id,
+                    "job_id": job_id,
+                    "title": title,
+                    "company": company,
+                    "target_page": target_page
+                }),
+                35,
+            )
+            .await;
+
+        if !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let err = res
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("未知错误");
+            if err.contains("未知指令") {
+                state
+                    .push_log(
+                        "error",
+                        "检测到浏览器中加载的扩展版本过旧，不支持新版 51job 直投！请点击顶部「复制扩展路径」并在扩展管理页重新加载/刷新当前 exe 同目录下的 extension 文件夹。",
+                    )
+                    .await;
+                return Job51DeliverOutcome::Abort;
+            }
+            state
+                .push_log("warn", format!("51job 卡片投递调用失败：{}", err))
+                .await;
+            return Job51DeliverOutcome::Skipped;
+        }
+
+        let status = res.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        match status {
+            "applied" => return Job51DeliverOutcome::Delivered,
+            "already_applied" => {
+                state
+                    .push_log("info", "该岗位在 51job 已申请，已同步写入去重库并跳过。")
+                    .await;
+                return Job51DeliverOutcome::Delivered;
+            }
+            "external_only" => {
+                state
+                    .push_log(
+                        "info",
+                        "该岗位需跳转企业外部招聘平台单独申请，已关闭提示并记录跳过。",
+                    )
+                    .await;
+                return Job51DeliverOutcome::Delivered;
+            }
+            "daily_limit" => {
+                state
+                    .push_log(
+                        "warn",
+                        "检测到 51job 今日投递已达上限，已停止本次投递，剩余待投岗位已保留在队列中。",
+                    )
+                    .await;
+                return Job51DeliverOutcome::DailyLimit;
+            }
+            "need_verify" => {
+                if attempt == 0 {
+                    state
+                        .push_log(
+                            "warn",
+                            "⚠️ 检测到 51job 登录或访问验证，已置顶浏览器标签页，请手动完成后程序自动继续...",
+                        )
+                        .await;
+                    let _ = state
+                        .bridge
+                        .call("focus_tab", json!({ "tab_id": tab_id }), 6)
+                        .await;
+                    let _ = state
+                        .bridge
+                        .call(
+                            "notify",
+                            json!({
+                                "title": "前程无忧 51job 需要人工验证/登录",
+                                "message": "请在已置顶的浏览器窗口中完成登录或滑块验证，完成后自动继续投递。"
+                            }),
+                            6,
+                        )
+                        .await;
+                    let _ = state
+                        .bridge
+                        .call(
+                            "banner",
+                            json!({
+                                "tab_id": tab_id,
+                                "show": true,
+                                "message": "⚠️ 检测到 51job 登录或访问验证！请在此页面手动完成后稍候，程序会自动继续投递。"
+                            }),
+                            6,
+                        )
+                        .await;
+                    let ready = wait_until_element_present(
+                        state,
+                        tab_id,
+                        ".joblist-item button.btn.apply, .joblist-item span.jname",
+                        "51job 岗位列表",
+                        "",
+                        3,
+                        None,
+                    )
+                    .await;
+                    let _ = state
+                        .bridge
+                        .call("banner", json!({ "tab_id": tab_id, "show": false }), 5)
+                        .await;
+                    if ready.is_none() || !wait_if_paused(state).await {
+                        return Job51DeliverOutcome::Abort;
+                    }
+                    continue;
+                }
+                return Job51DeliverOutcome::Skipped;
+            }
+            _ => {
+                let msg = res
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("未在当前搜索页找到该岗位卡片");
+                state.push_log("warn", format!("51job 跳过：{}", msg)).await;
+                return Job51DeliverOutcome::Skipped;
+            }
+        }
+    }
+    Job51DeliverOutcome::Skipped
+}
+
+/// 前程无忧 51job 详情页兜底投递流程（兼容旧队列中非 #job51_id 格式的链接）
 async fn deliver_single_job51_job(state: &Arc<AppState>, tab_id: u64) -> bool {
-    let apply_sel = "a.apply, button.apply, button, a, div[role='button'], span";
+    let apply_sel = "button.btn.apply[trace-name='申请职位-职位下'], button.btn.apply, a.apply, button.apply, button, a";
 
     // 先检查是否已申请
     for done_txt in ["已申请", "已投递"] {
@@ -1070,13 +1219,13 @@ async fn deliver_single_job51_job(state: &Arc<AppState>, tab_id: u64) -> bool {
         }
     }
 
-    // 等待“申请职位”按钮（超时 8 秒缺失则置顶提醒人工验证）
+    // 等待“投递 / 申请职位”按钮（超时 8 秒缺失则置顶提醒人工验证）
     let btn = wait_until_element_present(
         state,
         tab_id,
-        apply_sel,
-        "51job「申请职位」按钮",
-        "申请职位",
+        "button.btn.apply[trace-name='申请职位-职位下'], button.btn.apply, a.apply, button.apply",
+        "51job「投递/申请职位」按钮",
+        "",
         8,
         None,
     )
@@ -1085,19 +1234,24 @@ async fn deliver_single_job51_job(state: &Arc<AppState>, tab_id: u64) -> bool {
         return false;
     }
 
-    let _ = state
-        .bridge
-        .call(
-            "query_selector",
-            json!({
-                "tab_id": tab_id,
-                "selector": apply_sel,
-                "text_contains": "申请职位",
-                "action": "click"
-            }),
-            10,
-        )
-        .await;
+    for txt in ["投递", "申请职位", "立即申请"] {
+        let res = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": apply_sel,
+                    "text_contains": txt,
+                    "action": "click"
+                }),
+                10,
+            )
+            .await;
+        if res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            break;
+        }
+    }
     tokio::time::sleep(Duration::from_millis(1200)).await;
 
     // 如有简历选择确认弹窗，点击确认投递
@@ -1334,6 +1488,7 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
 
     let total = pending.len();
     let mut deliver_tab_id: Option<u64> = None;
+    let mut current_job51_search_url: Option<String> = None;
 
     for (idx, job) in pending.into_iter().enumerate() {
         if !wait_if_paused(&state).await {
@@ -1374,13 +1529,23 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
             )
             .await;
 
+        let job51_card_target = if platform == "job51" {
+            parse_job51_url(&job.url)
+        } else {
+            None
+        };
+        let target_nav_url = job51_card_target
+            .as_ref()
+            .map(|(base, _, _)| base.as_str())
+            .unwrap_or(job.url.as_str());
+
         let tab_id = match deliver_tab_id {
             None => {
                 let open_res = state
                     .bridge
                     .call(
                         "open_tab",
-                        json!({ "url": job.url, "active": !cfg.background_tab }),
+                        json!({ "url": target_nav_url, "active": !cfg.background_tab }),
                         20,
                     )
                     .await;
@@ -1398,40 +1563,64 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                 }
                 let tid = open_res.get("tab_id").and_then(|v| v.as_u64()).unwrap_or(0);
                 deliver_tab_id = Some(tid);
+                current_job51_search_url = job51_card_target.as_ref().map(|(base, _, _)| base.clone());
                 tid
             }
             Some(tid) => {
-                let go_res = state
-                    .bridge
-                    .call("goto", json!({ "tab_id": tid, "url": job.url }), 20)
-                    .await;
-                if !go_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    let reopen = state
-                        .bridge
-                        .call(
-                            "open_tab",
-                            json!({ "url": job.url, "active": !cfg.background_tab }),
-                            20,
-                        )
-                        .await;
-                    if !reopen.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-                        continue;
-                    }
-                    let new_tid = reopen.get("tab_id").and_then(|v| v.as_u64()).unwrap_or(0);
-                    deliver_tab_id = Some(new_tid);
-                    new_tid
-                } else {
+                // 51job 同一搜索列表页内的多个岗位无需重复刷新页面，直接复用当前列表页点击下一张卡片的“投递”按钮
+                if job51_card_target.is_some()
+                    && current_job51_search_url.as_deref() == Some(target_nav_url)
+                {
                     tid
+                } else {
+                    let go_res = state
+                        .bridge
+                        .call("goto", json!({ "tab_id": tid, "url": target_nav_url }), 20)
+                        .await;
+                    if !go_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        let reopen = state
+                            .bridge
+                            .call(
+                                "open_tab",
+                                json!({ "url": target_nav_url, "active": !cfg.background_tab }),
+                                20,
+                            )
+                            .await;
+                        if !reopen.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            continue;
+                        }
+                        let new_tid = reopen.get("tab_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                        deliver_tab_id = Some(new_tid);
+                        current_job51_search_url =
+                            job51_card_target.as_ref().map(|(base, _, _)| base.clone());
+                        new_tid
+                    } else {
+                        current_job51_search_url =
+                            job51_card_target.as_ref().map(|(base, _, _)| base.clone());
+                        tid
+                    }
                 }
             }
         };
 
+        let mut stop_delivery_loop = false;
         let delivered_ok = if platform == "liepin" {
             deliver_single_liepin_job(&state, tab_id).await
         } else if platform == "shixiseng" {
             deliver_single_shixiseng_job(&state, tab_id).await
         } else if platform == "job51" {
-            deliver_single_job51_job(&state, tab_id).await
+            if let Some((_, ref jid, page_num)) = job51_card_target {
+                match deliver_job51_search_card(&state, tab_id, jid, &job.title, &job.company, page_num).await {
+                    Job51DeliverOutcome::Delivered => true,
+                    Job51DeliverOutcome::Skipped => false,
+                    Job51DeliverOutcome::DailyLimit | Job51DeliverOutcome::Abort => {
+                        stop_delivery_loop = true;
+                        false
+                    }
+                }
+            } else {
+                deliver_single_job51_job(&state, tab_id).await
+            }
         } else if platform == "zhilian" {
             deliver_single_zhilian_job(&state, tab_id).await
         } else if platform == "nowcoder" {
@@ -1533,6 +1722,10 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                     format!("[{}/{}] 投递完成：{} | {}{}", seq, total, job.title, job.company, salary_display),
                 )
                 .await;
+        }
+
+        if stop_delivery_loop {
+            break;
         }
 
         if seq < total && !state.should_stop() {

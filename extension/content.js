@@ -297,61 +297,166 @@
   }
 
   /**
-   * 前程无忧 51job 岗位卡片扫描与翻页采集（支持 btn-next 或 #jump_page 跳页）
+   * 前程无忧 51job 岗位卡片解析（基于 we.51job.com/pc/search 真实 DOM）：
+   * - 岗位名：span.jname.text-cut（含 title 属性）
+   * - 薪资：span.sal.text-cut
+   * - 公司名：span.cname.text-cut（公司主页链接在 a.comp[href*='jobs.51job.com/all/co']）
+   * - 唯一 jobId：优先从 [sensorsdata] JSON 读取，避免同一公司多个岗位因共享 co*.html 链接产生去重碰撞
+   * - 卡片直投按钮：button.btn.apply[trace-name="申请职位-职位下"]（文本为“投递”或“已申请”）
    */
-  function scanJob51JobsIntoMap(jobMap) {
-    const cards = document.querySelectorAll(".joblist-item, .j_joblist .e, div[class*='joblist-item']");
-    if (cards.length > 0) {
-      for (const card of cards) {
-        const linkEl = card.querySelector(
-          "a[href*='/pc/jobdetail'], a[href*='jobs.51job.com/'], a.jname[href], a[href]"
-        );
-        if (!linkEl) continue;
-        const rawHref = linkEl.getAttribute("href");
-        if (!rawHref || rawHref.startsWith("javascript:")) continue;
-        let fullUrl;
-        try {
-          fullUrl = new URL(rawHref, location.origin).href;
-        } catch {
-          continue;
-        }
-        const dedupKey = fullUrl.split("?")[0];
-        if (jobMap.has(dedupKey)) continue;
+  function extractJob51CardInfo(card) {
+    const titleEl = card.querySelector("span.jname.text-cut, span.jname, .jname, [class*='jname']");
+    const title = (
+      (titleEl && (titleEl.getAttribute("title") || titleEl.innerText)) ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
 
-        const titleEl = card.querySelector(".jname, [class*='jname']") || linkEl;
-        const companyEl = card.querySelector(".cname, [class*='cname']");
-        const salaryEl = card.querySelector(".sal, [class*='sal']");
-        const areaEl = card.querySelector(".area, .d");
+    const salaryEl = card.querySelector("span.sal.text-cut, span.sal, .sal, [class*='sal']");
+    const salary = salaryEl ? (salaryEl.innerText || "").replace(/\s+/g, " ").trim() : "";
 
-        jobMap.set(dedupKey, {
-          url: fullUrl,
-          title: (titleEl.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
-          company: companyEl ? (companyEl.innerText || "").replace(/\s+/g, " ").trim() : "",
-          salary: salaryEl ? (salaryEl.innerText || "").replace(/\s+/g, " ").trim() : "",
-          area: areaEl ? (areaEl.innerText || "").replace(/\s+/g, " ").trim().slice(0, 30) : ""
-        });
-      }
-      return;
+    const companyEl = card.querySelector("span.cname.text-cut, span.cname, .cname, [class*='cname']");
+    const compAnchor = card.querySelector("a.comp[href], a[href*='jobs.51job.com/all/co'], a[href]");
+    let company = (
+      (companyEl && (companyEl.getAttribute("title") || companyEl.innerText)) ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!company && compAnchor) {
+      company = ((compAnchor.innerText || "").split(/\r?\n/)[0] || "")
+        .replace(/\s+/g, " ")
+        .trim();
     }
 
-    const links = document.querySelectorAll("a[href*='/pc/jobdetail'], a[href*='jobs.51job.com/']");
-    for (const a of links) {
-      const rawHref = a.getAttribute("href");
-      if (!rawHref) continue;
-      let fullUrl;
+    let jobId = "";
+    let sensorArea = "";
+    const sensorEl = card.querySelector("[sensorsdata]") || (card.hasAttribute("sensorsdata") ? card : null);
+    if (sensorEl) {
+      const rawSensor = sensorEl.getAttribute("sensorsdata") || "";
       try {
-        fullUrl = new URL(rawHref, location.origin).href;
+        const parsed = JSON.parse(rawSensor);
+        if (parsed.jobId !== undefined && parsed.jobId !== null) {
+          jobId = String(parsed.jobId).trim();
+        }
+        if (parsed.jobArea) {
+          sensorArea = String(parsed.jobArea).trim();
+        }
       } catch {
-        continue;
+        const m = rawSensor.match(/"jobId"\s*:\s*"?(\d+)"?/);
+        if (m) jobId = m[1];
       }
-      const dedupKey = fullUrl.split("?")[0];
+    }
+
+    const rawHref = compAnchor ? compAnchor.getAttribute("href") || "" : "";
+    if (!jobId && rawHref) {
+      // 若页面版本直接挂了职位详情数字链接（非 co*.html 公司主页），提取职位数字 ID
+      const numericMatch = rawHref.match(/\/(\d{6,})\.html/);
+      if (numericMatch) {
+        jobId = numericMatch[1];
+      }
+    }
+    if (!jobId) {
+      // 兜底：使用公司链接编码 + 岗位名 + 薪资拼出稳定唯一标识，防止同公司多岗位碰撞
+      const coMatch = rawHref.match(/\/(co[A-Za-z0-9]+)\.html/);
+      const coKey = coMatch ? coMatch[1] : company.slice(0, 20);
+      jobId = `card_${coKey}_${title}_${salary}`.replace(/\s+/g, "").slice(0, 80);
+    }
+
+    const areaEl = card.querySelector(".area, .d");
+    const area = (
+      sensorArea ||
+      (areaEl ? (areaEl.innerText || "").replace(/\s+/g, " ").trim() : "")
+    ).slice(0, 30);
+
+    const applyBtn = card.querySelector(
+      "button.btn.apply[trace-name='申请职位-职位下'], button.btn.apply, button[track-type='searchTrackButtonClick']"
+    );
+    const applyBtnText = applyBtn ? (applyBtn.innerText || "").replace(/\s+/g, " ").trim() : "";
+    const alreadyApplied =
+      /已申请|已投递/.test(applyBtnText) ||
+      Boolean(
+        applyBtn &&
+          (applyBtn.disabled ||
+            applyBtn.classList.contains("applied") ||
+            applyBtn.classList.contains("is-disabled"))
+      );
+
+    return {
+      card,
+      jobId,
+      title,
+      salary,
+      company,
+      area,
+      applyBtn,
+      applyBtnText,
+      alreadyApplied
+    };
+  }
+
+  function getJob51PageSignature() {
+    const cards = document.querySelectorAll(".joblist-item, .j_joblist .e, div[class*='joblist-item']");
+    if (cards.length === 0) return "";
+    const first = extractJob51CardInfo(cards[0]);
+    const last = extractJob51CardInfo(cards[cards.length - 1]);
+    return `${cards.length}|${first.jobId}|${first.title}|${last.jobId}`;
+  }
+
+  async function flipJob51NextPage(nextPageNum, waitMs = 1800) {
+    const prevSig = getJob51PageSignature();
+    const nextBtn =
+      document.querySelector("button.btn-next:not([disabled])") ||
+      document.querySelector(".el-pagination button.btn-next:not([disabled])");
+    let clicked = false;
+    if (nextBtn && !nextBtn.disabled) {
+      nextBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+      await sleep(150);
+      nextBtn.click();
+      clicked = true;
+    } else {
+      const jumpInput = document.querySelector("#jump_page");
+      const jumpBtn = document.querySelector("span.jumpPage");
+      if (jumpInput && jumpBtn) {
+        setElementText(jumpInput, String(nextPageNum));
+        jumpBtn.click();
+        clicked = true;
+      }
+    }
+    if (!clicked) return false;
+
+    const deadline = Date.now() + Math.max(waitMs, 2500);
+    await sleep(450);
+    while (Date.now() < deadline) {
+      const curSig = getJob51PageSignature();
+      if (curSig && curSig !== prevSig) {
+        await sleep(300);
+        return true;
+      }
+      await sleep(250);
+    }
+    return getJob51PageSignature() !== prevSig;
+  }
+
+  function scanJob51JobsIntoMap(jobMap, pageIdx = 1) {
+    const cards = document.querySelectorAll(".joblist-item, .j_joblist .e, div[class*='joblist-item']");
+    const baseSearchUrl = location.href.split("#")[0];
+    for (const card of cards) {
+      const info = extractJob51CardInfo(card);
+      if (!info.title || !info.jobId) continue;
+      if (info.alreadyApplied) continue;
+
+      const dedupKey = `job51:${info.jobId}`;
       if (jobMap.has(dedupKey)) continue;
+
+      const storedUrl = `${baseSearchUrl}#job51_id=${encodeURIComponent(info.jobId)}&page=${pageIdx}`;
       jobMap.set(dedupKey, {
-        url: fullUrl,
-        title: (a.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
-        company: "",
-        salary: "",
-        area: ""
+        url: storedUrl,
+        title: info.title,
+        company: info.company,
+        salary: info.salary,
+        area: info.area
       });
     }
   }
@@ -365,7 +470,7 @@
       const beforeCount = jobMap.size;
       window.scrollTo({ top: document.body.scrollHeight * 0.6, behavior: "smooth" });
       await sleep(500);
-      scanJob51JobsIntoMap(jobMap);
+      scanJob51JobsIntoMap(jobMap, pageIdx);
 
       if (jobMap.size >= targetCount) break;
       if (jobMap.size <= beforeCount && pageIdx > 1) {
@@ -375,37 +480,251 @@
         stagnantPages = 0;
       }
 
-      const nextBtn =
-        document.querySelector("button.btn-next:not([disabled])") ||
-        document.querySelector(".el-pagination button.btn-next:not([disabled])");
-      if (nextBtn && !nextBtn.disabled) {
-        nextBtn.scrollIntoView({ behavior: "smooth", block: "center" });
-        nextBtn.click();
-        await sleep(waitMs);
-        continue;
-      }
-
-      const jumpInput = document.querySelector("#jump_page");
-      const jumpBtn = document.querySelector("span.jumpPage");
-      if (jumpInput && jumpBtn) {
-        setElementText(jumpInput, String(pageIdx + 1));
-        jumpBtn.click();
-        await sleep(waitMs);
-        continue;
-      }
-      break;
+      const flipped = await flipJob51NextPage(pageIdx + 1, waitMs);
+      if (!flipped) break;
     }
 
     const jobs = Array.from(jobMap.values()).slice(0, targetCount);
     return {
       ok: true,
-      ext_version: "0.2.4",
+      ext_version: "0.2.7",
       title: document.title,
       url: location.href,
       target: targetCount,
       count: jobs.length,
       reached_bottom: jobs.length < targetCount,
       jobs
+    };
+  }
+
+  function detectJob51DailyLimit() {
+    const kws = ["今日投递太多", "您今日投递太多", "休息一下明天再来", "达到上限", "次数过多"];
+    const toasts = document.querySelectorAll(".el-message, .el-notification, .van-toast, .el-dialog__body");
+    for (const el of toasts) {
+      if (!isElementVisible(el)) continue;
+      const t = (el.innerText || "").trim();
+      if (kws.some((k) => t.includes(k))) return true;
+    }
+    const bodyText = document.body ? document.body.innerText || "" : "";
+    return kws.some((k) => bodyText.includes(k));
+  }
+
+  function detectJob51VerifyOrLogin() {
+    const title = document.title || "";
+    if (/滑动验证|访问验证|安全验证/.test(title)) return true;
+    const h1 = document.querySelector("h1");
+    if (h1 && /访问验证|安全验证|滑动验证/.test((h1.innerText || "").trim())) return true;
+    const dialogs = document.querySelectorAll(".el-dialog, .van-popup, [class*='login']");
+    for (const d of dialogs) {
+      if (!isElementVisible(d)) continue;
+      const t = (d.innerText || "").trim();
+      if (t.length < 400 && (/短信登录|密码登录|扫码登录|请先登录|滑动完成验证|请完成安全验证/.test(t))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function closeJob51Dialogs() {
+    let outcome = "";
+
+    // 1. 如有简历选择 / 确认投递弹窗，先点击确认按钮
+    const confirmBtns = document.querySelectorAll(".el-dialog__footer button, .el-message-box__btns button, .el-dialog button");
+    for (const b of confirmBtns) {
+      if (!isElementVisible(b)) continue;
+      const t = (b.innerText || "").replace(/\s+/g, " ").trim();
+      if (t === "确认投递" || t === "立即投递" || t === "确认申请") {
+        b.click();
+        await sleep(900);
+        break;
+      }
+    }
+
+    // 2. 检测“需要到企业招聘平台单独申请”或“投递成功 / 下载App”弹窗并关闭
+    const bodies = document.querySelectorAll(".el-dialog__body, .successContent, .el-message-box__message");
+    let shouldClose = false;
+    for (const b of bodies) {
+      if (!isElementVisible(b)) continue;
+      const t = (b.innerText || "").trim();
+      if (t.includes("需要到企业招聘平台单独申请")) {
+        outcome = "external_only";
+        shouldClose = true;
+      } else if (t.includes("投递成功") || t.includes("申请成功") || t.includes("快来扫码下载")) {
+        if (!outcome) outcome = "applied";
+        shouldClose = true;
+      }
+    }
+
+    if (shouldClose) {
+      const okBtn = Array.from(
+        document.querySelectorAll(".el-dialog__footer button, .el-message-box__btns button")
+      ).find((b) => isElementVisible(b) && /确定|知道了|好的|关闭/.test((b.innerText || "").trim()));
+      if (okBtn) {
+        okBtn.click();
+        await sleep(300);
+      } else {
+        const closeBtn = document.querySelector(
+          "button.el-dialog__headerbtn, .van-popup__close-icon, button[aria-label='Close'], i.el-dialog__close"
+        );
+        if (closeBtn && isElementVisible(closeBtn)) {
+          if (closeBtn.tagName === "I" && closeBtn.parentElement) {
+            closeBtn.parentElement.click();
+          } else {
+            closeBtn.click();
+          }
+          await sleep(300);
+        } else {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          await sleep(250);
+        }
+      }
+    }
+
+    return outcome;
+  }
+
+  function findJob51CardOnPage(targetJobId, targetTitle, targetCompany) {
+    const cards = Array.from(
+      document.querySelectorAll(".joblist-item, .j_joblist .e, div[class*='joblist-item']")
+    );
+    const parsed = cards.map(extractJob51CardInfo);
+
+    if (targetJobId) {
+      const exact = parsed.find((c) => c.jobId === targetJobId);
+      if (exact) return exact;
+    }
+
+    const normTitle = (targetTitle || "").replace(/\s+/g, " ").trim();
+    const normComp = (targetCompany || "").replace(/\s+/g, " ").trim();
+    if (normTitle) {
+      const bothMatch = parsed.find(
+        (c) => c.title === normTitle && (!normComp || c.company === normComp)
+      );
+      if (bothMatch) return bothMatch;
+
+      const titleMatch = parsed.find((c) => c.title === normTitle);
+      if (titleMatch) return titleMatch;
+    }
+    return null;
+  }
+
+  /**
+   * 前程无忧 51job 列表页单卡片直投：
+   * 直接在 we.51job.com/pc/search 搜索结果页定位对应岗位卡片并点击其
+   * `<button class="btn apply" trace-name="申请职位-职位下"> 投递 </button>`，
+   * 规避打开 jobs.51job.com 详情页触发的滑动验证墙。
+   */
+  async function handleApplyJob51Card(req) {
+    const targetJobId = String(req.job_id || "").trim();
+    const targetTitle = String(req.title || "").trim();
+    const targetCompany = String(req.company || "").trim();
+    const targetPage = Math.max(Number(req.target_page) || 1, 1);
+
+    if (detectJob51VerifyOrLogin()) {
+      return { ok: true, status: "need_verify", message: "检测到 51job 验证/登录提示" };
+    }
+
+    // 等待列表卡片渲染完成（首次打开或刚跳转搜索页）
+    const waitDeadline = Date.now() + 5000;
+    while (
+      Date.now() < waitDeadline &&
+      document.querySelectorAll(".joblist-item, .j_joblist .e, div[class*='joblist-item']").length === 0
+    ) {
+      if (detectJob51VerifyOrLogin()) {
+        return { ok: true, status: "need_verify", message: "检测到 51job 验证/登录提示" };
+      }
+      await sleep(300);
+    }
+
+    await closeJob51Dialogs();
+
+    let found = findJob51CardOnPage(targetJobId, targetTitle, targetCompany);
+
+    // 若当前页码大于目标页码（如二次采集追加了前页新岗位），先回到第 1 页再查找
+    if (!found) {
+      const activePager = document.querySelector(".el-pager li.active");
+      const currentPage = activePager ? parseInt((activePager.innerText || "").trim(), 10) : 1;
+      if (Number.isFinite(currentPage) && currentPage > targetPage) {
+        const firstPager = document.querySelector(".el-pager li.number");
+        if (firstPager && isElementVisible(firstPager)) {
+          const prevSig = getJob51PageSignature();
+          firstPager.click();
+          const dl = Date.now() + 2500;
+          await sleep(450);
+          while (Date.now() < dl && getJob51PageSignature() === prevSig) {
+            await sleep(250);
+          }
+          await sleep(300);
+          found = findJob51CardOnPage(targetJobId, targetTitle, targetCompany);
+        }
+      }
+    }
+
+    // 若当前页未找到，尝试向后翻页定位（最多翻到 targetPage + 2 页）
+    if (!found) {
+      const maxFlips = Math.max(targetPage + 2, 5);
+      for (let step = 1; step <= maxFlips && !found; step++) {
+        const flipped = await flipJob51NextPage(step + 1, 2000);
+        if (!flipped) break;
+        found = findJob51CardOnPage(targetJobId, targetTitle, targetCompany);
+      }
+    }
+
+    if (!found) {
+      return {
+        ok: true,
+        status: "not_found",
+        message: `未在当前搜索结果中找到岗位「${targetTitle || targetJobId}」`
+      };
+    }
+
+    if (found.alreadyApplied) {
+      return {
+        ok: true,
+        status: "already_applied",
+        btn_text: found.applyBtnText
+      };
+    }
+
+    if (!found.applyBtn) {
+      return {
+        ok: true,
+        status: "not_found",
+        message: `找到岗位卡片「${found.title}」，但未找到投递按钮`
+      };
+    }
+
+    found.card.scrollIntoView({ behavior: "smooth", block: "center" });
+    await sleep(250);
+    found.applyBtn.click();
+
+    // 点击后快速轮询日投递上限提示与登录/验证拦截
+    for (let i = 0; i < 6; i++) {
+      await sleep(250);
+      if (detectJob51DailyLimit()) {
+        return { ok: true, status: "daily_limit", message: "检测到 51job 今日投递已达上限" };
+      }
+      if (detectJob51VerifyOrLogin()) {
+        return { ok: true, status: "need_verify", message: "点击投递后弹出 51job 登录或验证" };
+      }
+    }
+
+    const dialogOutcome = await closeJob51Dialogs();
+    if (detectJob51DailyLimit()) {
+      return { ok: true, status: "daily_limit", message: "检测到 51job 今日投递已达上限" };
+    }
+    if (detectJob51VerifyOrLogin()) {
+      return { ok: true, status: "need_verify", message: "需要完成 51job 登录或验证" };
+    }
+
+    const afterText = (found.applyBtn.innerText || "").replace(/\s+/g, " ").trim();
+    if (dialogOutcome === "external_only") {
+      return { ok: true, status: "external_only", btn_text: afterText };
+    }
+    return {
+      ok: true,
+      status: "applied",
+      btn_text: afterText
     };
   }
 
@@ -1241,6 +1560,14 @@
 
   // 注册消息监听器：支持同步指令与异步指令（collect_jobs）
   chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
+    // 异步指令：51job 列表页单卡片直投
+    if (req.cmd === "apply_job51_card") {
+      handleApplyJob51Card(req)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: `51job 投递失败: ${err?.message || err}` }));
+      return true;
+    }
+
     // 异步采集命令：根据平台自动分派采集器
     if (req.cmd === "collect_jobs") {
       const isShixiseng = req.platform === "shixiseng" || location.hostname.includes("shixiseng.com");

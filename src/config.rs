@@ -667,8 +667,41 @@ pub fn build_liepin_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &s
     format!("https://www.liepin.com/zhaopin/?{}", params.join("&"))
 }
 
+/// 去掉 URL 的 query 参数用于去重（兼容各平台；51job 列表页直投模式使用 #job51_id=<id> 作为唯一键）
 pub fn dedup_key(url: &str) -> String {
+    if let Some((_, frag)) = url.split_once('#') {
+        for part in frag.split('&') {
+            if let Some(id) = part.strip_prefix("job51_id=") {
+                if !id.is_empty() {
+                    return format!("job51:{}", id);
+                }
+            }
+        }
+    }
     url.split('?').next().unwrap_or(url).to_string()
+}
+
+/// 解析 51job 列表页直投格式 URL：`<search_url>#job51_id=<id>&page=<page>`
+/// 返回 `(不含 fragment 的搜索页 URL, 解码后的 job_id, 页码)`
+pub fn parse_job51_url(url: &str) -> Option<(String, String, usize)> {
+    let (base, frag) = url.split_once('#')?;
+    let mut job_id: Option<String> = None;
+    let mut page_num: usize = 1;
+    for part in frag.split('&') {
+        if let Some(raw_id) = part.strip_prefix("job51_id=") {
+            if !raw_id.is_empty() {
+                let decoded = urlencoding::decode(raw_id)
+                    .map(|c| c.into_owned())
+                    .unwrap_or_else(|_| raw_id.to_string());
+                job_id = Some(decoded);
+            }
+        } else if let Some(raw_page) = part.strip_prefix("page=") {
+            if let Ok(p) = raw_page.parse::<usize>() {
+                page_num = p.max(1);
+            }
+        }
+    }
+    Some((base.to_string(), job_id?, page_num))
 }
 
 #[cfg(test)]
@@ -765,6 +798,25 @@ mod tests {
             build_search_url("job51", &cfg, "070200", "Python"),
             "https://we.51job.com/pc/search?jobArea=070200&keyword=Python&degreefrom=04&workyear=01&searchType=2"
         );
+    }
+
+    #[test]
+    fn test_job51_dedup_key_and_parse() {
+        let u1 = "https://we.51job.com/pc/search?jobArea=070200&keyword=Python&searchType=2#job51_id=174104865&page=1";
+        let u2 = "https://we.51job.com/pc/search?jobArea=020000&keyword=AI&searchType=2#job51_id=174104865&page=3";
+        let u3 = "https://we.51job.com/pc/search?jobArea=070200&keyword=Python&searchType=2#job51_id=173939976&page=1";
+        assert_eq!(dedup_key(u1), "job51:174104865");
+        assert_eq!(dedup_key(u1), dedup_key(u2));
+        assert_ne!(dedup_key(u1), dedup_key(u3));
+
+        let (base, jid, page) = parse_job51_url(u2).expect("should parse job51 url");
+        assert_eq!(
+            base,
+            "https://we.51job.com/pc/search?jobArea=020000&keyword=AI&searchType=2"
+        );
+        assert_eq!(jid, "174104865");
+        assert_eq!(page, 3);
+        assert!(parse_job51_url("https://jobs.51job.com/all/coAG5SN1Y9AjwHYQBiUDw.html").is_none());
     }
 
     #[test]
