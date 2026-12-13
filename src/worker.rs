@@ -493,6 +493,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
         }
         "shixiseng" => ".intern-wrap, a[href*='/intern/'], a[href*='/s_item/']",
         "job51" => ".joblist-item, .j_joblist .e, a[href*='/pc/jobdetail'], a[href*='jobs.51job.com/']",
+        "zhilian" => "div.joblist-box__item, a.jobinfo__name, a[href*='jobdetail/']",
         _ => "li.job-card-box, li.job-card-wrapper, a[href*='/job_detail/']",
     };
 
@@ -1122,6 +1123,91 @@ async fn deliver_single_job51_job(state: &Arc<AppState>, tab_id: u64) -> bool {
     true
 }
 
+/// 智联招聘单岗位投递流程：检测已投递状态 -> 点击“申请职位/立即投递” -> 如有确认弹框点击确认
+async fn deliver_single_zhilian_job(state: &Arc<AppState>, tab_id: u64) -> bool {
+    let apply_sel = "button.a-job-apply-button, button.collect-and-apply__btn, button, a, div[role='button'], span";
+
+    for done_txt in ["已投递", "已申请"] {
+        let check = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": apply_sel,
+                    "text_contains": done_txt,
+                    "action": "check"
+                }),
+                6,
+            )
+            .await;
+        if check.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+            && check.get("found").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            state
+                .push_log("info", "该岗位在智联招聘已投递，已同步写入去重库并跳过。")
+                .await;
+            return true;
+        }
+    }
+
+    let btn = wait_until_element_present(
+        state,
+        tab_id,
+        apply_sel,
+        "智联招聘「申请职位/立即投递」按钮",
+        "申请职位",
+        8,
+        None,
+    )
+    .await;
+    if btn.is_none() || !wait_if_paused(state).await {
+        return false;
+    }
+
+    for txt in ["申请职位", "立即投递", "立即申请"] {
+        let res = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": apply_sel,
+                    "text_contains": txt,
+                    "action": "click"
+                }),
+                10,
+            )
+            .await;
+        if res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            break;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    for label in ["确认投递", "立即投递", "确定"] {
+        let res = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": "button, a",
+                    "text_contains": label,
+                    "action": "click"
+                }),
+                6,
+            )
+            .await;
+        if res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            break;
+        }
+    }
+
+    true
+}
+
 /// 阶段 2：单标签页复用投递（支持 BOSS直聘 与 猎聘）
 pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(), String> {
     let platform = normalize_platform(&cfg.platform);
@@ -1148,6 +1234,7 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                     "liepin" => "猎聘",
                     "shixiseng" => "实习僧",
                     "job51" => "前程无忧 51job",
+                    "zhilian" => "智联招聘",
                     _ => "BOSS直聘",
                 },
                 pending.len(),
@@ -1257,6 +1344,8 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
             deliver_single_shixiseng_job(&state, tab_id).await
         } else if platform == "job51" {
             deliver_single_job51_job(&state, tab_id).await
+        } else if platform == "zhilian" {
+            deliver_single_zhilian_job(&state, tab_id).await
         } else {
             let chat_btn_selector = "a.btn-startchat, a.op-btn-chat";
             let btn_found = wait_until_element_present(

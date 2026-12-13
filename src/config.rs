@@ -92,6 +92,19 @@ pub struct DeliverConfig {
     #[serde(default)]
     pub job51_workyear: String,
 
+    // ===== 智联招聘专属配置 =====
+    /// 智联招聘多城市 jl 码列表（如 ["635"] 南京）
+    #[serde(default = "default_zhilian_cities")]
+    pub zhilian_cities: Vec<String>,
+    #[serde(default)]
+    pub zhilian_custom_cities: Vec<CustomCity>,
+    /// 智联学历 el："" 不限 / "5" 大专 / "4" 本科 / "3" 硕士 / "1" 博士
+    #[serde(default)]
+    pub zhilian_edu: String,
+    /// 智联工作经验 we："" 不限 / "0000" 无需经验 / "0001" 1年以下 / "0103" 1-3年 / "0305" 3-5年 / "0510" 5-10年
+    #[serde(default)]
+    pub zhilian_workexp: String,
+
     // ===== 通用运行参数 =====
     #[serde(default = "default_interval_secs")]
     pub interval_secs: u64,
@@ -130,6 +143,9 @@ fn default_sxs_degree() -> String {
 }
 fn default_job51_cities() -> Vec<String> {
     vec!["070200".to_string()]
+}
+fn default_zhilian_cities() -> Vec<String> {
+    vec!["635".to_string()]
 }
 fn default_interval_secs() -> u64 {
     2
@@ -171,6 +187,10 @@ impl Default for DeliverConfig {
             job51_custom_cities: Vec::new(),
             job51_degree: String::new(),
             job51_workyear: String::new(),
+            zhilian_cities: default_zhilian_cities(),
+            zhilian_custom_cities: Vec::new(),
+            zhilian_edu: String::new(),
+            zhilian_workexp: String::new(),
             interval_secs: default_interval_secs(),
             daily_limit: default_daily_limit(),
             background_tab: default_background_tab(),
@@ -200,6 +220,7 @@ pub fn normalize_platform(raw: &str) -> &'static str {
         "liepin" => "liepin",
         "shixiseng" => "shixiseng",
         "job51" | "51job" => "job51",
+        "zhilian" => "zhilian",
         _ => "boss",
     }
 }
@@ -213,6 +234,39 @@ pub fn city_display_name(platform: &str, cfg: &DeliverConfig, code: &str) -> Str
 
     if normalize_platform(platform) == "shixiseng" {
         return c.to_string();
+    }
+
+    if normalize_platform(platform) == "zhilian" {
+        if let Some(custom) = cfg.zhilian_custom_cities.iter().find(|item| item.code.trim() == c)
+            && !custom.name.trim().is_empty()
+        {
+            return custom.name.trim().to_string();
+        }
+        return match c {
+            "489" => "全国",
+            "635" => "南京",
+            "538" => "上海",
+            "530" => "北京",
+            "653" => "杭州",
+            "639" => "苏州",
+            "765" => "深圳",
+            "763" => "广州",
+            "801" => "成都",
+            "736" => "武汉",
+            "854" => "西安",
+            "664" => "合肥",
+            "749" => "长沙",
+            "551" => "重庆",
+            "531" => "天津",
+            "636" => "无锡",
+            "654" => "宁波",
+            "682" => "厦门",
+            "702" => "济南",
+            "703" => "青岛",
+            "719" => "郑州",
+            _ => return c.to_string(),
+        }
+        .to_string();
     }
 
     if normalize_platform(platform) == "job51" {
@@ -370,6 +424,7 @@ pub fn effective_cities(platform: &str, cfg: &DeliverConfig) -> Vec<String> {
         "liepin" => &cfg.liepin_cities,
         "shixiseng" => &cfg.sxs_cities,
         "job51" => &cfg.job51_cities,
+        "zhilian" => &cfg.zhilian_cities,
         _ => &cfg.cities,
     };
     let mut seen = HashSet::new();
@@ -395,7 +450,36 @@ pub fn build_search_url(platform: &str, cfg: &DeliverConfig, city_code: &str, ke
         "liepin" => build_liepin_search_url(cfg, city_code, keyword),
         "shixiseng" => build_shixiseng_search_url(cfg, city_code, keyword),
         "job51" => build_job51_search_url(cfg, city_code, keyword),
+        "zhilian" => build_zhilian_search_url(cfg, city_code, keyword),
         _ => build_boss_search_url(cfg, city_code, keyword),
+    }
+}
+
+/// 构造智联招聘搜索页 URL：
+/// https://www.zhaopin.com/sou/jl635/p1?kw=Python&el=4&we=0000
+pub fn build_zhilian_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {
+    let jl = if city_code.trim().is_empty() {
+        "489"
+    } else {
+        city_code.trim()
+    };
+    let mut params: Vec<String> = Vec::new();
+    let kw = keyword.trim();
+    if !kw.is_empty() {
+        params.push(format!("kw={}", urlencoding::encode(kw)));
+    }
+    let edu = cfg.zhilian_edu.trim();
+    if !edu.is_empty() {
+        params.push(format!("el={}", urlencoding::encode(edu)));
+    }
+    let we = cfg.zhilian_workexp.trim();
+    if !we.is_empty() {
+        params.push(format!("we={}", urlencoding::encode(we)));
+    }
+    if params.is_empty() {
+        format!("https://www.zhaopin.com/sou/jl{}/p1", jl)
+    } else {
+        format!("https://www.zhaopin.com/sou/jl{}/p1?{}", jl, params.join("&"))
     }
 }
 
@@ -632,6 +716,22 @@ mod tests {
         assert_eq!(
             build_search_url("job51", &cfg, "070200", "Python"),
             "https://we.51job.com/pc/search?jobArea=070200&keyword=Python&degreefrom=04&workyear=01&searchType=2"
+        );
+    }
+
+    #[test]
+    fn test_build_zhilian_search_url() {
+        let cfg = DeliverConfig {
+            platform: "zhilian".to_string(),
+            zhilian_cities: vec!["635".to_string()],
+            zhilian_edu: "4".to_string(),
+            zhilian_workexp: "0000".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(city_display_name("zhilian", &cfg, "635"), "南京");
+        assert_eq!(
+            build_search_url("zhilian", &cfg, "635", "Python"),
+            "https://www.zhaopin.com/sou/jl635/p1?kw=Python&el=4&we=0000"
         );
     }
 }

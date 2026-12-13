@@ -410,6 +410,110 @@
   }
 
   /**
+   * 智联招聘岗位卡片扫描与分页采集（参考 ZhiLian.java 选择器）
+   */
+  function scanZhilianJobsIntoMap(jobMap) {
+    const cards = document.querySelectorAll("div.joblist-box__item");
+    if (cards.length > 0) {
+      for (const card of cards) {
+        const linkEl = card.querySelector("a.jobinfo__name, a[href*='jobdetail/']");
+        if (!linkEl) continue;
+        const rawHref = linkEl.getAttribute("href");
+        if (!rawHref || rawHref.startsWith("javascript:")) continue;
+        let fullUrl;
+        try {
+          fullUrl = new URL(rawHref, location.origin).href;
+        } catch {
+          continue;
+        }
+        const dedupKey = fullUrl.split("?")[0];
+        if (jobMap.has(dedupKey)) continue;
+
+        const companyEl = card.querySelector("div.companyinfo__name, a.companyinfo__name");
+        const salaryEl = card.querySelector("p.jobinfo__salary, [class*='salary']");
+        const areaEl = card.querySelector("div.jobinfo__other-info-item");
+
+        jobMap.set(dedupKey, {
+          url: fullUrl,
+          title: (linkEl.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
+          company: companyEl ? (companyEl.innerText || "").replace(/\s+/g, " ").trim() : "",
+          salary: salaryEl ? (salaryEl.innerText || "").replace(/\s+/g, " ").trim() : "",
+          area: areaEl ? (areaEl.innerText || "").replace(/\s+/g, " ").trim() : ""
+        });
+      }
+      return;
+    }
+
+    const links = document.querySelectorAll("a[href*='jobdetail/']");
+    for (const a of links) {
+      const rawHref = a.getAttribute("href");
+      if (!rawHref) continue;
+      let fullUrl;
+      try {
+        fullUrl = new URL(rawHref, location.origin).href;
+      } catch {
+        continue;
+      }
+      const dedupKey = fullUrl.split("?")[0];
+      if (jobMap.has(dedupKey)) continue;
+      jobMap.set(dedupKey, {
+        url: fullUrl,
+        title: (a.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
+        company: "",
+        salary: "",
+        area: ""
+      });
+    }
+  }
+
+  async function handleCollectZhilianJobs(targetCount = 30, waitMs = 1800) {
+    const jobMap = new Map();
+    let stagnantPages = 0;
+    const maxPages = Math.max(Math.ceil(targetCount / 20) + 4, 12);
+
+    for (let pageIdx = 0; pageIdx < maxPages && jobMap.size < targetCount; pageIdx++) {
+      const beforeCount = jobMap.size;
+      window.scrollTo({ top: document.body.scrollHeight * 0.6, behavior: "smooth" });
+      await sleep(500);
+      scanZhilianJobsIntoMap(jobMap);
+
+      if (jobMap.size >= targetCount) break;
+      if (jobMap.size <= beforeCount && pageIdx > 0) {
+        stagnantPages += 1;
+        if (stagnantPages >= 2) break;
+      } else {
+        stagnantPages = 0;
+      }
+
+      // 查找智联下一页按钮（排除 disable 状态）
+      const btns = Array.from(document.querySelectorAll("a.soupager__btn, button.soupager__btn"));
+      const nextBtn = btns.find(
+        (b) =>
+          (b.innerText || "").includes("下一页") &&
+          !b.className.includes("disable") &&
+          !b.hasAttribute("disabled")
+      );
+      if (!nextBtn) break;
+
+      nextBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+      nextBtn.click();
+      await sleep(waitMs);
+    }
+
+    const jobs = Array.from(jobMap.values()).slice(0, targetCount);
+    return {
+      ok: true,
+      ext_version: "0.2.5",
+      title: document.title,
+      url: location.href,
+      target: targetCount,
+      count: jobs.length,
+      reached_bottom: jobs.length < targetCount,
+      jobs
+    };
+  }
+
+  /**
    * 猎聘岗位卡片扫描：提取详情页 URL、岗位名称、公司与薪资并按 URL 去重
    */
   function scanLiepinJobsIntoMap(jobMap) {
@@ -1031,13 +1135,16 @@
       const isShixiseng = req.platform === "shixiseng" || location.hostname.includes("shixiseng.com");
       const isLiepin = req.platform === "liepin" || location.hostname.includes("liepin.com");
       const isJob51 = req.platform === "job51" || location.hostname.includes("51job.com");
+      const isZhilian = req.platform === "zhilian" || location.hostname.includes("zhaopin.com");
       const task = isShixiseng
         ? handleCollectShixisengJobs(req.target || 30, req.wait_ms || 1200, req.single_page !== false)
         : isLiepin
           ? handleCollectLiepinJobs(req.target || 30, req.wait_ms || 1800)
           : isJob51
             ? handleCollectJob51Jobs(req.target || 30, req.wait_ms || 1800)
-            : handleCollectJobs(req.target || 50, req.scroll_pixels || 900, req.wait_ms || 1200);
+            : isZhilian
+              ? handleCollectZhilianJobs(req.target || 30, req.wait_ms || 1800)
+              : handleCollectJobs(req.target || 50, req.scroll_pixels || 900, req.wait_ms || 1200);
       task
         .then((res) => sendResponse(res))
         .catch((err) => sendResponse({ ok: false, error: `岗位采集失败: ${err?.message || err}` }));
