@@ -404,39 +404,95 @@
     return `${cards.length}|${first.jobId}|${first.title}|${last.jobId}`;
   }
 
-  async function flipJob51NextPage(nextPageNum, waitMs = 1800) {
+  const JOB51_PAGER_XPATH =
+    '//*[@id="app"]/div/div[2]/div/div/div[2]/div[1]/div/div[2]/div/div[3]/div/div/div/ul';
+
+  function getJob51PagerUl() {
+    try {
+      const xr = document.evaluate(
+        JOB51_PAGER_XPATH,
+        document,
+        null,
+        XPathResult.FIRST_ORDERED_NODE_TYPE,
+        null
+      );
+      if (xr.singleNodeValue) return xr.singleNodeValue;
+    } catch {
+      // 忽略 XPath 异常，走 CSS 选择器兜底
+    }
+    return document.querySelector("ul.el-pager, .bottom-page ul");
+  }
+
+  function getJob51CurrentPage() {
+    const pagerUl = getJob51PagerUl();
+    const activeLi =
+      (pagerUl && pagerUl.querySelector("li.number.active, li.active")) ||
+      document.querySelector(".el-pager li.active");
+    const num = activeLi ? parseInt((activeLi.innerText || "").trim(), 10) : 1;
+    return Number.isFinite(num) ? num : 1;
+  }
+
+  /**
+   * 51job 不需要下滑加载，直接点击底部分页栏 `ul > li.number` 动态切换页面
+   * 优先点击页码等于 targetPageNum 的 <li class="number">N</li>，若被折叠在省略号后则点击 btn-next
+   */
+  async function switchJob51Page(targetPageNum, waitMs = 1800) {
+    const targetText = String(targetPageNum);
+    if (getJob51CurrentPage() === targetPageNum) {
+      return true;
+    }
+
     const prevSig = getJob51PageSignature();
-    const nextBtn =
-      document.querySelector("button.btn-next:not([disabled])") ||
-      document.querySelector(".el-pagination button.btn-next:not([disabled])");
+    const pagerUl = getJob51PagerUl();
     let clicked = false;
-    if (nextBtn && !nextBtn.disabled) {
-      nextBtn.scrollIntoView({ behavior: "smooth", block: "center" });
-      await sleep(150);
-      nextBtn.click();
-      clicked = true;
-    } else {
+
+    if (pagerUl) {
+      const targetLi = Array.from(pagerUl.querySelectorAll("li.number")).find(
+        (li) => (li.innerText || "").trim() === targetText
+      );
+      if (targetLi) {
+        targetLi.scrollIntoView({ behavior: "instant", block: "center" });
+        await sleep(100);
+        targetLi.click();
+        clicked = true;
+      }
+    }
+
+    if (!clicked) {
+      const nextBtn =
+        document.querySelector("button.btn-next:not([disabled])") ||
+        document.querySelector(".el-pagination button.btn-next:not([disabled])");
+      if (nextBtn && !nextBtn.disabled) {
+        nextBtn.scrollIntoView({ behavior: "instant", block: "center" });
+        await sleep(100);
+        nextBtn.click();
+        clicked = true;
+      }
+    }
+
+    if (!clicked) {
       const jumpInput = document.querySelector("#jump_page");
       const jumpBtn = document.querySelector("span.jumpPage");
       if (jumpInput && jumpBtn) {
-        setElementText(jumpInput, String(nextPageNum));
+        setElementText(jumpInput, targetText);
         jumpBtn.click();
         clicked = true;
       }
     }
     if (!clicked) return false;
 
-    const deadline = Date.now() + Math.max(waitMs, 2500);
-    await sleep(450);
+    const deadline = Date.now() + Math.max(waitMs, 3000);
+    await sleep(350);
     while (Date.now() < deadline) {
       const curSig = getJob51PageSignature();
-      if (curSig && curSig !== prevSig) {
-        await sleep(300);
+      const curPage = getJob51CurrentPage();
+      if ((curSig && curSig !== prevSig) || curPage === targetPageNum) {
+        await sleep(250);
         return true;
       }
-      await sleep(250);
+      await sleep(200);
     }
-    return getJob51PageSignature() !== prevSig;
+    return getJob51PageSignature() !== prevSig || getJob51CurrentPage() === targetPageNum;
   }
 
   function scanJob51JobsIntoMap(jobMap, pageIdx = 1) {
@@ -456,7 +512,9 @@
         title: info.title,
         company: info.company,
         salary: info.salary,
-        area: info.area
+        area: info.area,
+        job_id: info.jobId,
+        page: pageIdx
       });
     }
   }
@@ -466,11 +524,15 @@
     let stagnantPages = 0;
     const maxPages = Math.max(Math.ceil(targetCount / 20) + 4, 10);
 
+    // 51job 不需要下滑加载：每页直接解析当前页全部卡片，再点击底部 <li class="number">N</li> 切页
     for (let pageIdx = 1; pageIdx <= maxPages && jobMap.size < targetCount; pageIdx++) {
+      if (pageIdx > 1) {
+        const switched = await switchJob51Page(pageIdx, waitMs);
+        if (!switched) break;
+      }
+
       const beforeCount = jobMap.size;
-      window.scrollTo({ top: document.body.scrollHeight * 0.6, behavior: "smooth" });
-      await sleep(500);
-      scanJob51JobsIntoMap(jobMap, pageIdx);
+      scanJob51JobsIntoMap(jobMap, getJob51CurrentPage());
 
       if (jobMap.size >= targetCount) break;
       if (jobMap.size <= beforeCount && pageIdx > 1) {
@@ -479,21 +541,39 @@
       } else {
         stagnantPages = 0;
       }
-
-      const flipped = await flipJob51NextPage(pageIdx + 1, waitMs);
-      if (!flipped) break;
     }
 
     const jobs = Array.from(jobMap.values()).slice(0, targetCount);
     return {
       ok: true,
-      ext_version: "0.2.7",
+      ext_version: "0.2.8",
       title: document.title,
       url: location.href,
       target: targetCount,
       count: jobs.length,
+      current_page: getJob51CurrentPage(),
       reached_bottom: jobs.length < targetCount,
       jobs
+    };
+  }
+
+  async function handleJob51Page(pageNum = 1, waitMs = 1800) {
+    const switched = await switchJob51Page(pageNum, waitMs);
+    const jobMap = new Map();
+    scanJob51JobsIntoMap(jobMap, getJob51CurrentPage());
+    const pagerUl = getJob51PagerUl();
+    const pages = pagerUl
+      ? Array.from(pagerUl.querySelectorAll("li.number")).map((li) => (li.innerText || "").trim())
+      : [];
+    return {
+      ok: true,
+      ext_version: "0.2.8",
+      switched,
+      requested_page: pageNum,
+      current_page: getJob51CurrentPage(),
+      available_pages: pages,
+      count: jobMap.size,
+      jobs: Array.from(jobMap.values())
     };
   }
 
@@ -640,32 +720,18 @@
 
     let found = findJob51CardOnPage(targetJobId, targetTitle, targetCompany);
 
-    // 若当前页码大于目标页码（如二次采集追加了前页新岗位），先回到第 1 页再查找
-    if (!found) {
-      const activePager = document.querySelector(".el-pager li.active");
-      const currentPage = activePager ? parseInt((activePager.innerText || "").trim(), 10) : 1;
-      if (Number.isFinite(currentPage) && currentPage > targetPage) {
-        const firstPager = document.querySelector(".el-pager li.number");
-        if (firstPager && isElementVisible(firstPager)) {
-          const prevSig = getJob51PageSignature();
-          firstPager.click();
-          const dl = Date.now() + 2500;
-          await sleep(450);
-          while (Date.now() < dl && getJob51PageSignature() === prevSig) {
-            await sleep(250);
-          }
-          await sleep(300);
-          found = findJob51CardOnPage(targetJobId, targetTitle, targetCompany);
-        }
-      }
+    // 若当前页未找到，先尝试直接切换到目标页码 <li class="number">targetPage</li>
+    if (!found && getJob51CurrentPage() !== targetPage) {
+      await switchJob51Page(targetPage, 2000);
+      found = findJob51CardOnPage(targetJobId, targetTitle, targetCompany);
     }
 
-    // 若当前页未找到，尝试向后翻页定位（最多翻到 targetPage + 2 页）
+    // 若仍未找到（可能列表排序微调），从当前页向后逐页查找最多 3 页
     if (!found) {
-      const maxFlips = Math.max(targetPage + 2, 5);
-      for (let step = 1; step <= maxFlips && !found; step++) {
-        const flipped = await flipJob51NextPage(step + 1, 2000);
-        if (!flipped) break;
+      const startPage = getJob51CurrentPage();
+      for (let offset = 1; offset <= 3 && !found; offset++) {
+        const switched = await switchJob51Page(startPage + offset, 2000);
+        if (!switched) break;
         found = findJob51CardOnPage(targetJobId, targetTitle, targetCompany);
       }
     }
@@ -1560,6 +1626,14 @@
 
   // 注册消息监听器：支持同步指令与异步指令（collect_jobs）
   chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
+    // 异步指令：51job 切换页码并解析当前页（供终端调试脚本直接测试）
+    if (req.cmd === "job51_page") {
+      handleJob51Page(req.page || 1, req.wait_ms || 1800)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: `51job 切页失败: ${err?.message || err}` }));
+      return true;
+    }
+
     // 异步指令：51job 列表页单卡片直投
     if (req.cmd === "apply_job51_card") {
       handleApplyJob51Card(req)

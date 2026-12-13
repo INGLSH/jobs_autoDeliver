@@ -96,6 +96,12 @@ function waitTabLoaded(tabId, timeoutMs = 15000) {
       }
     };
     chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs
+      .get(tabId)
+      .then((t) => {
+        if (t && t.status === "complete") done();
+      })
+      .catch(() => {});
     const timer = setTimeout(done, timeoutMs);
   });
 }
@@ -108,6 +114,43 @@ function waitTabLoaded(tabId, timeoutMs = 15000) {
  */
 async function handleCommand(req) {
   try {
+    // 指令 0：查询当前扩展版本信息
+    if (req.cmd === "ext_info") {
+      return {
+        ok: true,
+        ext_version: "0.2.8",
+        extension_id: chrome.runtime.id
+      };
+    }
+
+    // 指令 0.5：热重载当前扩展（无需手动打开 chrome://extensions 点击刷新）
+    if (req.cmd === "reload_extension") {
+      setTimeout(() => {
+        try {
+          chrome.runtime.reload();
+        } catch {
+          // 忽略重载瞬间的异常
+        }
+      }, 120);
+      return { ok: true, message: "扩展将在 120ms 后自动重新加载并重连 WebSocket" };
+    }
+
+    // 指令 0.6：置顶指定标签页与所属窗口
+    if (req.cmd === "focus_tab") {
+      if (req.tab_id) {
+        try {
+          const updated = await chrome.tabs.update(req.tab_id, { active: true });
+          if (updated?.windowId) {
+            await chrome.windows.update(updated.windowId, { focused: true });
+          }
+          return { ok: true, tab_id: req.tab_id };
+        } catch (err) {
+          return { ok: false, error: String(err?.message || err) };
+        }
+      }
+      return { ok: false, error: "缺少 tab_id 参数" };
+    }
+
     // 指令 1：列出当前浏览器窗口的所有标签页
     if (req.cmd === "tabs") {
       const tabs = await chrome.tabs.query({ currentWindow: true });

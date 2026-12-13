@@ -761,6 +761,23 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                 )
                 .await;
 
+            // 通用扩展版本检查：避免浏览器加载了旧目录扩展导致静默返回 0 条
+            if platform == "job51" || platform == "zhilian" || platform == "nowcoder" {
+                let ver = res.get("ext_version").and_then(|v| v.as_str()).unwrap_or("");
+                if ver.is_empty() || (platform == "job51" && ver < "0.2.8") {
+                    state
+                        .push_log(
+                            "error",
+                            format!(
+                                "检测到浏览器运行的扩展版本过旧（当前: {}），不支持新版 {} 采集！请确认浏览器扩展管理页加载的是当前 exe 同目录下的 extension 文件夹并刷新扩展。",
+                                if ver.is_empty() { "未知旧版" } else { ver },
+                                platform
+                            ),
+                        )
+                        .await;
+                }
+            }
+
             let mut batch: Vec<JobItem> = Vec::new();
             if let Some(arr) = res.get("jobs").and_then(|v| v.as_array()) {
                 for item in arr {
