@@ -94,7 +94,8 @@ async fn api_pending_jobs(
                         "city_code": r.city_code,
                         "city_name": cname,
                         "keyword": r.keyword,
-                        "collected_at": r.collected_at
+                        "collected_at": r.collected_at,
+                        "fail_count": r.fail_count
                     })
                 })
                 .collect();
@@ -137,7 +138,7 @@ async fn api_delete_pending(
         Err(e) => Json(json!({ "ok": false, "error": e })),
     }
 }
-const EXPECTED_EXT_VERSION: &str = "0.3.0";
+const EXPECTED_EXT_VERSION: &str = "0.3.1";
 static EXT_AUTO_RELOAD_ATTEMPTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 

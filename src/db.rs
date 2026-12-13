@@ -28,6 +28,7 @@ pub struct PendingJobRow {
     pub city_code: String,
     pub keyword: String,
     pub collected_at: String,
+    pub fail_count: i64,
 }
 
 pub struct JobDb {
@@ -56,6 +57,7 @@ impl JobDb {
                 status        TEXT NOT NULL DEFAULT 'pending',
                 collected_at  TEXT NOT NULL,
                 delivered_at  TEXT,
+                fail_count    INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(platform, job_key)
             );
             CREATE INDEX IF NOT EXISTS idx_jobs_platform_status ON jobs(platform, status);
@@ -67,6 +69,12 @@ impl JobDb {
             ",
         )
         .map_err(|e| format!("初始化数据库表失败: {}", e))?;
+
+        // 兼容旧版数据库：自动补充 fail_count 列（已存在时忽略错误）
+        let _ = conn.execute(
+            "ALTER TABLE jobs ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -189,11 +197,48 @@ impl JobDb {
         let key = dedup_key(url);
         let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
         conn.execute(
-            "UPDATE jobs SET status = 'delivered', delivered_at = ?1 WHERE platform = ?2 AND job_key = ?3",
+            "UPDATE jobs SET status = 'delivered', delivered_at = ?1, fail_count = 0 WHERE platform = ?2 AND job_key = ?3",
             params![now, platform, key],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// 记录一次待投岗位投递失败（fail_count + 1）：
+    /// - 失败次数 < max_failures 时继续保留在 pending 队列中，返回 (当前失败次数, false)
+    /// - 达到 max_failures（默认 3 次）时自动删除该异常岗位，返回 (当前失败次数, true)
+    pub fn record_delivery_failure(
+        &self,
+        platform: &str,
+        url: &str,
+        max_failures: i64,
+    ) -> Result<(i64, bool), String> {
+        let key = dedup_key(url);
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        conn.execute(
+            "UPDATE jobs SET fail_count = fail_count + 1 WHERE platform = ?1 AND job_key = ?2 AND status = 'pending'",
+            params![platform, key],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let new_count: i64 = conn
+            .query_row(
+                "SELECT fail_count FROM jobs WHERE platform = ?1 AND job_key = ?2 AND status = 'pending'",
+                params![platform, key],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+
+        if new_count >= max_failures.max(1) {
+            conn.execute(
+                "DELETE FROM jobs WHERE platform = ?1 AND job_key = ?2 AND status = 'pending'",
+                params![platform, key],
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok((new_count, true));
+        }
+
+        Ok((new_count, false))
     }
 
     /// 统计指定平台的 (待投递数, 历史已投递总数, 今日已投递数)
@@ -235,7 +280,7 @@ impl JobDb {
         let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, url, title, company, salary, city_code, keyword, collected_at
+                "SELECT id, url, title, company, salary, city_code, keyword, collected_at, fail_count
                  FROM jobs
                  WHERE platform = ?1 AND status = 'pending'
                  ORDER BY city_code ASC, keyword ASC, id ASC",
@@ -254,6 +299,7 @@ impl JobDb {
                     city_code: row.get(5)?,
                     keyword: row.get(6)?,
                     collected_at: row.get(7)?,
+                    fail_count: row.get(8)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -393,6 +439,24 @@ mod tests {
         // 按城市与关键词删除待投岗位测试
         assert_eq!(db.delete_pending_by_keyword("zhilian", Some("101020100"), "agent开发").unwrap(), 1);
         assert_eq!(db.count_stats("zhilian"), (0, 0, 0));
+
+        // 连续 3 次投递失败自动删除测试
+        let fail_item = JobItem {
+            url: "https://www.liepin.com/job/999.shtml".to_string(),
+            title: "异常测试岗".to_string(),
+            company: "测试公司".to_string(),
+            salary: "20-30k".to_string(),
+            area: "南京".to_string(),
+            city_code: "060020".to_string(),
+            keyword: "AI".to_string(),
+        };
+        assert_eq!(db.insert_collected_jobs("liepin", &[fail_item.clone()]).unwrap(), 1);
+        assert_eq!(db.record_delivery_failure("liepin", &fail_item.url, 3).unwrap(), (1, false));
+        assert_eq!(db.count_stats("liepin").0, 1);
+        assert_eq!(db.record_delivery_failure("liepin", &fail_item.url, 3).unwrap(), (2, false));
+        assert_eq!(db.count_stats("liepin").0, 1);
+        assert_eq!(db.record_delivery_failure("liepin", &fail_item.url, 3).unwrap(), (3, true));
+        assert_eq!(db.count_stats("liepin").0, 0);
 
         let _ = std::fs::remove_file(&tmp);
     }

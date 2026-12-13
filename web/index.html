@@ -1569,7 +1569,7 @@
         const kwHtml = Array.from(cg.kwMap.entries()).map(([kw, list]) => {
           const rows = list.map(j => `
             <div class="job-row">
-              <a class="job-title" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" title="${esc(j.title)}">${esc(j.title)}</a>
+              <a class="job-title" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" title="${esc(j.title)}">${esc(j.title)}${j.fail_count > 0 ? ` <span class="count-tag" style="background:#FEF3C7;color:#B45309;margin-left:6px;">失败 ${j.fail_count}/3</span>` : ""}</a>
               <span class="job-company" title="${esc(j.company)}">${esc(j.company || "未知公司")}</span>
               <span class="job-salary">${esc(j.salary || "薪资面议")}</span>
               <button type="button" class="job-del" title="删除该岗位" onclick="deletePending('id', { id: ${j.id} })">×</button>

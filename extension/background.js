@@ -118,7 +118,7 @@ async function handleCommand(req) {
     if (req.cmd === "ext_info") {
       return {
         ok: true,
-        ext_version: "0.3.0",
+        ext_version: "0.3.1",
         extension_id: chrome.runtime.id
       };
     }

@@ -346,6 +346,162 @@ fn load_image_payload(path_str: &str) -> Result<(String, String, String), String
     Ok((b64, filename, mime))
 }
 
+/// 主动检测当前标签页是否处于「需要重新登录」或「风控验证」状态：
+/// - 未检测到登录/风控拦截：立刻返回 Some(false)
+/// - 检测到登录/风控拦截：获取 verify_lock 互斥置顶标签页、桌面提醒并弹红条，持续轮询直到恢复后返回 Some(true)
+/// - 期间收到停止指令：返回 None
+async fn wait_if_login_or_risk_challenge(
+    state: &Arc<AppState>,
+    tab_id: u64,
+    platform: &str,
+    check_header_login: bool,
+) -> Option<bool> {
+    let check = state
+        .bridge
+        .call(
+            "check_risk_challenge",
+            json!({ "tab_id": tab_id, "check_header_login": check_header_login }),
+            6,
+        )
+        .await;
+    let is_challenge = check
+        .get("is_challenge")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !is_challenge {
+        return Some(false);
+    }
+
+    let _verify_guard = state.verify_lock.clone().lock_owned().await;
+
+    // 拿到互斥锁后再复查一次（避免排队期间已自动恢复）
+    let recheck = state
+        .bridge
+        .call(
+            "check_risk_challenge",
+            json!({ "tab_id": tab_id, "check_header_login": check_header_login }),
+            6,
+        )
+        .await;
+    if !recheck
+        .get("is_challenge")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return Some(true);
+    }
+
+    let kind = recheck
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("risk");
+    let reason = recheck
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("需要手动完成验证或登录");
+    let pname = platform_label(platform);
+    let prev_phase = state.status.lock().await.phase.clone();
+    let msg = if kind == "login" {
+        format!(
+            "⚠️ 检测到 [{}] 需要重新登录（{}），已置顶浏览器标签页，请手动登录完成后自动继续。",
+            pname, reason
+        )
+    } else {
+        format!(
+            "⚠️ 检测到 [{}] 出现风控验证（{}），已置顶浏览器标签页，请手动完成后自动继续。",
+            pname, reason
+        )
+    };
+
+    {
+        let mut st = state.status.lock().await;
+        st.phase = "waiting_verification".to_string();
+        st.waiting_verification = true;
+        st.verification_msg = msg.clone();
+    }
+    state.push_log("warn", &msg).await;
+
+    let _ = state
+        .bridge
+        .call("focus_tab", json!({ "tab_id": tab_id }), 5)
+        .await;
+    let _ = state
+        .bridge
+        .call(
+            "notify",
+            json!({
+                "tab_id": tab_id,
+                "title": if kind == "login" {
+                    format!("{} 需要重新登录", pname)
+                } else {
+                    format!("{} 需要人工验证", pname)
+                },
+                "message": msg
+            }),
+            5,
+        )
+        .await;
+    let _ = state
+        .bridge
+        .call(
+            "banner",
+            json!({
+                "tab_id": tab_id,
+                "show": true,
+                "message": msg
+            }),
+            5,
+        )
+        .await;
+
+    loop {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        if !wait_if_paused(state).await {
+            let _ = state
+                .bridge
+                .call("banner", json!({ "tab_id": tab_id, "show": false }), 5)
+                .await;
+            return None;
+        }
+        let poll = state
+            .bridge
+            .call(
+                "check_risk_challenge",
+                json!({ "tab_id": tab_id, "check_header_login": check_header_login }),
+                6,
+            )
+            .await;
+        let still = poll
+            .get("is_challenge")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if poll.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) && !still {
+            let _ = state
+                .bridge
+                .call("banner", json!({ "tab_id": tab_id, "show": false }), 5)
+                .await;
+            {
+                let mut st = state.status.lock().await;
+                st.phase = prev_phase;
+                st.waiting_verification = false;
+                st.verification_msg.clear();
+            }
+            state
+                .push_log(
+                    "ok",
+                    format!(
+                        "[{}] {}已完成，自动继续投递。",
+                        pname,
+                        if kind == "login" { "重新登录" } else { "风控验证" }
+                    ),
+                )
+                .await;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            return Some(true);
+        }
+    }
+}
+
 async fn wait_until_element_present(
     state: &Arc<AppState>,
     tab_id: u64,
@@ -430,11 +586,15 @@ async fn wait_until_element_present(
 
         if !alerted && start.elapsed() >= Duration::from_secs(initial_timeout_secs) {
             // 当开启「异常时自动跳过」且非显式风控等待（initial_timeout_secs > 0）时：
-            // 先检测当前页是否真的触发了风控验证/登录拦截；若未触发风控，说明只是岗位已下线或无投递按钮，直接跳过！
+            // 先检测当前页是否真的触发了风控验证或登录拦截（含顶栏未登录检测）；若未触发，说明只是岗位已下线或无投递按钮，直接跳过！
             if initial_timeout_secs > 0 && state.skip_on_error() {
                 let risk = state
                     .bridge
-                    .call("check_risk_challenge", json!({ "tab_id": tab_id }), 6)
+                    .call(
+                        "check_risk_challenge",
+                        json!({ "tab_id": tab_id, "check_header_login": true }),
+                        6,
+                    )
                     .await;
                 let is_challenge = risk
                     .get("is_challenge")
@@ -445,7 +605,7 @@ async fn wait_until_element_present(
                         .push_log(
                             "warn",
                             format!(
-                                "未检测到【{}】（页面未出现风控验证，可能岗位已下线或无投递按钮），已按「异常时自动跳过」自动跳过。",
+                                "未检测到【{}】（页面未出现登录或风控拦截，可能岗位已下线或无投递按钮），已按「异常时自动跳过」自动跳过。",
                                 label
                             ),
                         )
@@ -1046,7 +1206,7 @@ pub async fn collect_all_keywords(
 async fn deliver_single_liepin_job(state: &Arc<AppState>, tab_id: u64) -> bool {
     let clickable_sel = "button, a, div[role='button'], span";
 
-    // 1. 等待并点击“聊一聊”（超时 8 秒缺失则置顶提醒人工验证）
+    // 1. 等待并点击“聊一聊”（超时 8 秒缺失则检测登录/风控）
     let chat_btn = wait_until_element_present(
         state,
         tab_id,
@@ -1060,20 +1220,29 @@ async fn deliver_single_liepin_job(state: &Arc<AppState>, tab_id: u64) -> bool {
     if chat_btn.is_none() || !wait_if_paused(state).await {
         return false;
     }
-    let _ = state
-        .bridge
-        .call(
-            "query_selector",
-            json!({
-                "tab_id": tab_id,
-                "selector": clickable_sel,
-                "text_contains": "聊一聊",
-                "action": "click"
-            }),
-            10,
-        )
-        .await;
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    for attempt in 0..2 {
+        let _ = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": clickable_sel,
+                    "text_contains": "聊一聊",
+                    "action": "click"
+                }),
+                10,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+
+        // 猎聘未登录/登录过期时点击「聊一聊」会弹出登录框，此处主动检测并置顶提醒用户重新登录，登录后重按「聊一聊」
+        match wait_if_login_or_risk_challenge(state, tab_id, "liepin", true).await {
+            None => return false,
+            Some(true) if attempt == 0 => continue,
+            _ => break,
+        }
+    }
 
     // 2. 等待聊天浮层出现并点击“发简历”
     let mut clicked_send_resume = false;
@@ -1099,6 +1268,22 @@ async fn deliver_single_liepin_job(state: &Arc<AppState>, tab_id: u64) -> bool {
         {
             clicked_send_resume = true;
             break;
+        }
+        // 等待「发简历」期间若弹出登录或验证弹窗，立即提醒人工处理
+        if let Some(true) = wait_if_login_or_risk_challenge(state, tab_id, "liepin", false).await {
+            let _ = state
+                .bridge
+                .call(
+                    "query_selector",
+                    json!({
+                        "tab_id": tab_id,
+                        "selector": clickable_sel,
+                        "text_contains": "聊一聊",
+                        "action": "click"
+                    }),
+                    10,
+                )
+                .await;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -1178,26 +1363,34 @@ async fn deliver_single_shixiseng_job(state: &Arc<AppState>, tab_id: u64) -> boo
     }
 
     // 2. 点击未投递按钮：div.btn-box.resume_apply.com_res（“投个简历”）
-    let click_res = state
-        .bridge
-        .call(
-            "query_selector",
-            json!({
-                "tab_id": tab_id,
-                "selector": "div.btn-box.resume_apply.com_res, div.resume_apply.com_res",
-                "text_contains": "投个简历",
-                "action": "click"
-            }),
-            10,
-        )
-        .await;
-    if !click_res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
-        state
-            .push_log("warn", format!("未找到可点击的「投个简历」按钮（当前文案：{}），跳过。", btn_text))
+    for attempt in 0..2 {
+        let click_res = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": "div.btn-box.resume_apply.com_res, div.resume_apply.com_res",
+                    "text_contains": "投个简历",
+                    "action": "click"
+                }),
+                10,
+            )
             .await;
-        return false;
+        if !click_res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            state
+                .push_log("warn", format!("未找到可点击的「投个简历」按钮（当前文案：{}），跳过。", btn_text))
+                .await;
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+
+        match wait_if_login_or_risk_challenge(state, tab_id, "shixiseng", true).await {
+            None => return false,
+            Some(true) if attempt == 0 => continue,
+            _ => break,
+        }
     }
-    tokio::time::sleep(Duration::from_millis(1000)).await;
 
     // 3. 点击确认弹窗中的“确认投递”
     let confirm_texts = ["确认投递", "确定投递", "投递简历", "发送简历"];
@@ -1656,33 +1849,41 @@ async fn deliver_single_nowcoder_job(state: &Arc<AppState>, tab_id: u64) -> bool
         return false;
     }
 
-    let click_step1 = state
-        .bridge
-        .call(
-            "query_selector",
-            json!({
-                "tab_id": tab_id,
-                "selector": "button.el-button--primary, button",
-                "text_contains": "立即申请",
-                "action": "click"
-            }),
-            10,
-        )
-        .await;
-    if !click_step1.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let _ = state
+    for attempt in 0..2 {
+        let click_step1 = state
             .bridge
             .call(
                 "query_selector",
                 json!({
                     "tab_id": tab_id,
-                    "selector": apply_sel,
-                    "text_contains": "立即投递",
+                    "selector": "button.el-button--primary, button",
+                    "text_contains": "立即申请",
                     "action": "click"
                 }),
                 10,
             )
             .await;
+        if !click_step1.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let _ = state
+                .bridge
+                .call(
+                    "query_selector",
+                    json!({
+                        "tab_id": tab_id,
+                        "selector": apply_sel,
+                        "text_contains": "立即投递",
+                        "action": "click"
+                    }),
+                    10,
+                )
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        match wait_if_login_or_risk_challenge(state, tab_id, "nowcoder", true).await {
+            None => return false,
+            Some(true) if attempt == 0 => continue,
+            _ => break,
+        }
     }
 
     // 第 2 步：轮询等待选择简历弹窗 .el-dialog 出现并点击「投递简历」（最多等待 5 秒）
@@ -1919,6 +2120,14 @@ pub async fn deliver_queue(
             }
         };
 
+        // 投递前先检测是否因会话过期跳转登录页或弹出登录/风控拦截；检测到则置顶提醒等待人工完成后再继续
+        if wait_if_login_or_risk_challenge(&state, tab_id, platform, true)
+            .await
+            .is_none()
+        {
+            break;
+        }
+
         let mut stop_delivery_loop = false;
         let delivered_ok = if platform == "liepin" {
             deliver_single_liepin_job(&state, tab_id).await
@@ -2054,6 +2263,41 @@ pub async fn deliver_queue(
                     format!("[{}/{}] 投递完成：{} | {}{}", seq, total, job.title, job.company, salary_display),
                 )
                 .await;
+        } else if !stop_delivery_loop && !state.should_stop() {
+            // 投递未成功：累计失败计数；前 2 次继续保留在「待投岗位」中，第 3 次仍失败则自动删除
+            match state.db.record_delivery_failure(platform, &job.url, 3) {
+                Ok((count, true)) => {
+                    state.add_platform_delivered(platform, 0).await;
+                    if !multi_mode {
+                        state.refresh_counts_for(platform).await;
+                    }
+                    state
+                        .push_platform_log(
+                            platform,
+                            multi_mode,
+                            "warn",
+                            format!(
+                                "[{}/{}] 该岗位已连续 {} 次投递失败，已自动从「待投岗位」中删除：{} | {}",
+                                seq, total, count, job.title, job.company
+                            ),
+                        )
+                        .await;
+                }
+                Ok((count, false)) => {
+                    state
+                        .push_platform_log(
+                            platform,
+                            multi_mode,
+                            "warn",
+                            format!(
+                                "[{}/{}] 投递未成功（累计失败 {}/3 次，继续保留在「待投岗位」中，满 3 次自动删除）：{} | {}",
+                                seq, total, count, job.title, job.company
+                            ),
+                        )
+                        .await;
+                }
+                Err(_) => {}
+            }
         }
 
         if stop_delivery_loop {

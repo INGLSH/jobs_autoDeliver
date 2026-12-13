@@ -552,7 +552,7 @@
     const jobs = Array.from(jobMap.values()).slice(0, targetCount);
     return {
       ok: true,
-      ext_version: "0.3.0",
+      ext_version: "0.3.1",
       title: document.title,
       url: location.href,
       target: targetCount,
@@ -573,7 +573,7 @@
       : [];
     return {
       ok: true,
-      ext_version: "0.3.0",
+      ext_version: "0.3.1",
       switched,
       requested_page: pageNum,
       current_page: getJob51CurrentPage(),
@@ -1033,7 +1033,7 @@
     const jobs = Array.from(jobMap.values()).slice(0, targetCount);
     return {
       ok: true,
-      ext_version: "0.3.0",
+      ext_version: "0.3.1",
       title: document.title,
       url: location.href,
       target: targetCount,
@@ -1958,31 +1958,57 @@
   }
 
   /**
-   * 跨平台风控验证 / 登录拦截检测：
-   * 用于区分“页面正常但岗位已下线/无投递按钮（可自动跳过）”与“真实风控验证/登录拦截（必须置顶提醒人工处理）”。
+   * 跨平台登录拦截 / 风控验证检测：
+   * - kind: "login" 表示需要重新登录（登录页跳转、猎聘 .ant-modal / 51job / 智联 / 牛客 / 实习僧登录弹窗、顶栏未登录按钮）
+   * - kind: "risk"  表示出现滑块/图形验证码/安全检查
+   * 用于区分“页面正常但岗位已下线/无投递按钮（记录失败，满 3 次自动删除）”与“需要人工登录/验证（置顶提醒并等待恢复）”。
    */
-  function handleCheckRiskChallenge() {
+  function handleCheckRiskChallenge(checkHeaderLogin = false) {
     const href = location.href || "";
     const title = document.title || "";
 
-    if (/\/verify|\/captcha|\/slider|\/login|sec\.zhipin\.com|verify-slider|passport\./i.test(href)) {
-      return { ok: true, is_challenge: true, reason: `页面已跳转至验证或登录地址: ${href.slice(0, 80)}` };
+    // 1. 明确的登录页 URL 跳转
+    if (
+      /\/login|\/signin|\/passport|c\.liepin\.com\/login|passport\.zhaopin\.com|login\.51job\.com|nowcoder\.com\/login/i.test(
+        href
+      )
+    ) {
+      return {
+        ok: true,
+        is_challenge: true,
+        kind: "login",
+        reason: `页面已跳转至登录页: ${href.slice(0, 80)}`
+      };
     }
 
-    if (/滑动验证|访问验证|安全验证|人机验证|行为验证|安全检查|验证页面|请先登录/.test(title)) {
-      return { ok: true, is_challenge: true, reason: `页面标题显示验证提示: ${title}` };
+    // 2. 明确的风控验证页 URL 跳转
+    if (/\/verify|\/captcha|\/slider|sec\.zhipin\.com|verify-slider/i.test(href)) {
+      return {
+        ok: true,
+        is_challenge: true,
+        kind: "risk",
+        reason: `页面已跳转至验证地址: ${href.slice(0, 80)}`
+      };
+    }
+
+    // 3. 页面标题检测
+    if (/滑动验证|访问验证|安全验证|人机验证|行为验证|安全检查|验证页面/.test(title)) {
+      return { ok: true, is_challenge: true, kind: "risk", reason: `页面标题显示验证提示: ${title}` };
+    }
+    if (/请先登录|用户登录|账号登录|登录-/.test(title)) {
+      return { ok: true, is_challenge: true, kind: "login", reason: `页面标题显示需要登录: ${title}` };
     }
 
     const h1 = document.querySelector("h1");
     if (h1 && isElementVisible(h1)) {
       const h1t = (h1.innerText || "").trim();
       if (/访问验证|安全验证|滑动验证|人机验证|安全检查/.test(h1t)) {
-        return { ok: true, is_challenge: true, reason: `页面主标题提示: ${h1t}` };
+        return { ok: true, is_challenge: true, kind: "risk", reason: `页面主标题提示: ${h1t}` };
       }
     }
 
-    // 检测常见验证码/滑块/登录拦截组件（极验、阿里云滑块、腾讯防水墙、各平台登录弹窗）
-    const widgetSelectors = [
+    // 4. 检测常见验证码/滑块组件
+    const riskWidgets = [
       ".geetest_panel",
       ".geetest_popup_box",
       ".nc_wrapper",
@@ -1991,37 +2017,75 @@
       ".tcaptcha-transform",
       ".verify-slider",
       ".captcha-verify-container",
-      ".zp-passport-widget",
       "iframe[src*='captcha']",
       "iframe[src*='verify']",
       "iframe[src*='tcaptcha']"
     ];
-    for (const sel of widgetSelectors) {
+    for (const sel of riskWidgets) {
       const el = document.querySelector(sel);
       if (el && isElementVisible(el)) {
-        return { ok: true, is_challenge: true, reason: `检测到验证组件 (${sel})` };
+        return { ok: true, is_challenge: true, kind: "risk", reason: `检测到风控验证组件 (${sel})` };
       }
     }
 
-    // 检测可见短弹窗中的验证/登录关键词
-    const modals = document.querySelectorAll(
-      ".el-dialog, .van-popup, [role='dialog'], [class*='login-modal'], [class*='verify'], [class*='captcha']"
-    );
-    for (const m of modals) {
-      if (!isElementVisible(m)) continue;
-      const t = (m.innerText || "").replace(/\s+/g, " ").trim();
-      if (
-        t.length > 0 &&
-        t.length < 450 &&
-        /滑动完成验证|拖动滑块|点击完成验证|请完成安全验证|安全验证|人机验证|短信登录|密码登录|扫码登录|验证码登录|请先登录/.test(
-          t
-        )
-      ) {
-        return { ok: true, is_challenge: true, reason: `检测到验证/登录弹窗: ${t.slice(0, 60)}` };
+    // 5. 检测各平台登录弹窗组件（覆盖 Ant Design .ant-modal 猎聘、Element UI .el-dialog、Vant、智联 passport、自定义登录框）
+    const loginWidgets = [
+      ".zp-passport-widget",
+      ".ant-modal-content",
+      ".ant-modal",
+      ".el-dialog",
+      ".van-popup",
+      "[role='dialog']",
+      "[class*='login-modal']",
+      "[class*='login-dialog']",
+      "[class*='login-box']",
+      "[class*='login-pop']",
+      "[class*='passport-modal']",
+      "[class*='verify']",
+      "[class*='captcha']"
+    ];
+    const loginTextRe =
+      /短信登录|密码登录|扫码登录|验证码登录|手机号登录|微信扫码|立即登录|请先登录|登录后|重新登录|登录\/注册|注册\/登录|获取验证码|手机验证码/;
+    const riskTextRe = /滑动完成验证|拖动滑块|点击完成验证|请完成安全验证|安全验证|人机验证|访问验证/;
+
+    for (const sel of loginWidgets) {
+      const nodes = document.querySelectorAll(sel);
+      for (const m of nodes) {
+        if (!isElementVisible(m)) continue;
+        const t = (m.innerText || "").replace(/\s+/g, " ").trim();
+        if (t.length === 0 || t.length > 600) continue;
+        if (riskTextRe.test(t)) {
+          return { ok: true, is_challenge: true, kind: "risk", reason: `检测到验证弹窗: ${t.slice(0, 60)}` };
+        }
+        if (loginTextRe.test(t)) {
+          return { ok: true, is_challenge: true, kind: "login", reason: `检测到登录弹窗: ${t.slice(0, 60)}` };
+        }
       }
     }
 
-    return { ok: true, is_challenge: false, reason: "" };
+    // 6. 顶栏未登录态检测（按需开启，避免误判已登录页面）
+    if (checkHeaderLogin) {
+      const headerEls = document.querySelectorAll(
+        "header a, header button, [class*='header'] a, [class*='header'] button, [class*='topbar'] a, #header-quick-menu-login, a[href*='login']"
+      );
+      for (const el of headerEls) {
+        if (!isElementVisible(el)) continue;
+        const rect = el.getBoundingClientRect();
+        // 仅检查页面顶部导航区（y < 140px）的显式登录/注册入口
+        if (rect.top < 0 || rect.top > 140) continue;
+        const t = (el.innerText || "").replace(/\s+/g, "").trim();
+        if (/^(登录|登录\/注册|注册\/登录|立即登录|请登录|求职者登录)$/.test(t)) {
+          return {
+            ok: true,
+            is_challenge: true,
+            kind: "login",
+            reason: `页面顶栏显示未登录入口「${t}」`
+          };
+        }
+      }
+    }
+
+    return { ok: true, is_challenge: false, kind: "", reason: "" };
   }
 
   // 注册消息监听器：支持同步指令与异步指令（collect_jobs）
@@ -2094,7 +2158,7 @@
       } else if (req.cmd === "banner") {
         sendResponse(handleBanner(req.show !== false, req.message));
       } else if (req.cmd === "check_risk_challenge") {
-        sendResponse(handleCheckRiskChallenge());
+        sendResponse(handleCheckRiskChallenge(Boolean(req.check_header_login)));
       } else {
         sendResponse({ ok: false, error: `未知指令: ${req.cmd}` });
       }
