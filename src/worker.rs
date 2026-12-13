@@ -83,6 +83,8 @@ pub struct AppState {
     pub db: Arc<JobDb>,
     pub stop_flag: AtomicBool,
     pub pause_flag: AtomicBool,
+    /// 异常时自动跳过开关（页面无风控验证但缺失投递按钮时自动跳过，不卡死等待）
+    pub skip_on_error_flag: AtomicBool,
     pub status: Mutex<WorkerStatus>,
     pub logs: Mutex<VecDeque<LogEntry>>,
     /// 多平台并发验证互斥锁：确保同一时刻最多只置顶 1 个需要人工验证的标签页，避免多标签页互相抢焦点
@@ -93,12 +95,15 @@ pub struct AppState {
 impl AppState {
     pub fn new(bridge: Arc<BrowserBridge>, db: Arc<JobDb>) -> Arc<Self> {
         let (pending, delivered, delivered_today) = db.count_stats(PLATFORM_BOSS);
-        let daily_limit = db.load_config().daily_limit;
+        let cfg_init = db.load_config();
+        let daily_limit = cfg_init.daily_limit;
+        let skip_on_error = cfg_init.skip_on_error;
         Arc::new(Self {
             bridge,
             db,
             stop_flag: AtomicBool::new(false),
             pause_flag: AtomicBool::new(false),
+            skip_on_error_flag: AtomicBool::new(skip_on_error),
             status: Mutex::new(WorkerStatus {
                 phase: "idle".to_string(),
                 running: false,
@@ -252,6 +257,10 @@ impl AppState {
 
     pub fn should_stop(&self) -> bool {
         self.stop_flag.load(Ordering::SeqCst)
+    }
+
+    pub fn skip_on_error(&self) -> bool {
+        self.skip_on_error_flag.load(Ordering::SeqCst)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -420,6 +429,31 @@ async fn wait_until_element_present(
         }
 
         if !alerted && start.elapsed() >= Duration::from_secs(initial_timeout_secs) {
+            // 当开启「异常时自动跳过」且非显式风控等待（initial_timeout_secs > 0）时：
+            // 先检测当前页是否真的触发了风控验证/登录拦截；若未触发风控，说明只是岗位已下线或无投递按钮，直接跳过！
+            if initial_timeout_secs > 0 && state.skip_on_error() {
+                let risk = state
+                    .bridge
+                    .call("check_risk_challenge", json!({ "tab_id": tab_id }), 6)
+                    .await;
+                let is_challenge = risk
+                    .get("is_challenge")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if risk.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) && !is_challenge {
+                    state
+                        .push_log(
+                            "warn",
+                            format!(
+                                "未检测到【{}】（页面未出现风控验证，可能岗位已下线或无投递按钮），已按「异常时自动跳过」自动跳过。",
+                                label
+                            ),
+                        )
+                        .await;
+                    return None;
+                }
+            }
+
             // 多平台并发时互斥置顶，保证同一时刻只置顶一个需要人工验证的标签页
             _verify_guard = Some(state.verify_lock.clone().lock_owned().await);
 
@@ -1491,11 +1525,11 @@ async fn deliver_zhilian_search_card(
     Job51DeliverOutcome::Skipped
 }
 
-/// 智联招聘单岗位投递流程：检测已投递状态 -> 点击“申请职位/立即投递” -> 如有确认弹框点击确认
+/// 智联招聘单岗位投递流程：检测已投递状态（含“继续沟通”）-> 点击“申请职位/立即投递” -> 如有确认弹框点击确认
 async fn deliver_single_zhilian_job(state: &Arc<AppState>, tab_id: u64) -> bool {
-    let apply_sel = "button.a-job-apply-button, button.collect-and-apply__btn, button, a, div[role='button'], span";
+    let apply_sel = "button.job-detail-summary__apply, button.a-job-apply-button, button.collect-and-apply__btn, button, a, div[role='button'], span";
 
-    for done_txt in ["已投递", "已申请"] {
+    for done_txt in ["已投递", "已申请", "继续沟通"] {
         let check = state
             .bridge
             .call(
@@ -2087,6 +2121,9 @@ async fn run_single_platform_pipeline(
 pub async fn run_job_mode(state: Arc<AppState>, cfg: DeliverConfig, mode: String) {
     state.stop_flag.store(false, Ordering::SeqCst);
     state.pause_flag.store(false, Ordering::SeqCst);
+    state
+        .skip_on_error_flag
+        .store(cfg.skip_on_error, Ordering::SeqCst);
     {
         let mut st = state.status.lock().await;
         st.session_success = 0;

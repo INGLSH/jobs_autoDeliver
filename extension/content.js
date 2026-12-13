@@ -552,7 +552,7 @@
     const jobs = Array.from(jobMap.values()).slice(0, targetCount);
     return {
       ok: true,
-      ext_version: "0.2.9",
+      ext_version: "0.3.0",
       title: document.title,
       url: location.href,
       target: targetCount,
@@ -573,7 +573,7 @@
       : [];
     return {
       ok: true,
-      ext_version: "0.2.9",
+      ext_version: "0.3.0",
       switched,
       requested_page: pageNum,
       current_page: getJob51CurrentPage(),
@@ -1033,7 +1033,7 @@
     const jobs = Array.from(jobMap.values()).slice(0, targetCount);
     return {
       ok: true,
-      ext_version: "0.2.9",
+      ext_version: "0.3.0",
       title: document.title,
       url: location.href,
       target: targetCount,
@@ -1179,7 +1179,11 @@
     }
 
     const btnText = (applyBtn.innerText || "").replace(/\s+/g, " ").trim();
-    if (/已投递|已申请/.test(btnText) || applyBtn.disabled || applyBtn.className.includes("disabled")) {
+    if (
+      /已投递|已申请|继续沟通|立即沟通/.test(btnText) ||
+      applyBtn.disabled ||
+      applyBtn.className.includes("disabled")
+    ) {
       return { ok: true, status: "already_applied", btn_text: btnText };
     }
 
@@ -1218,7 +1222,7 @@
       }
 
       const curTxt = (applyBtn.innerText || "").replace(/\s+/g, " ").trim();
-      if (/已投递|已申请/.test(curTxt)) {
+      if (/已投递|已申请|继续沟通/.test(curTxt)) {
         break;
       }
     }
@@ -1953,6 +1957,73 @@
     return { ok: true };
   }
 
+  /**
+   * 跨平台风控验证 / 登录拦截检测：
+   * 用于区分“页面正常但岗位已下线/无投递按钮（可自动跳过）”与“真实风控验证/登录拦截（必须置顶提醒人工处理）”。
+   */
+  function handleCheckRiskChallenge() {
+    const href = location.href || "";
+    const title = document.title || "";
+
+    if (/\/verify|\/captcha|\/slider|\/login|sec\.zhipin\.com|verify-slider|passport\./i.test(href)) {
+      return { ok: true, is_challenge: true, reason: `页面已跳转至验证或登录地址: ${href.slice(0, 80)}` };
+    }
+
+    if (/滑动验证|访问验证|安全验证|人机验证|行为验证|安全检查|验证页面|请先登录/.test(title)) {
+      return { ok: true, is_challenge: true, reason: `页面标题显示验证提示: ${title}` };
+    }
+
+    const h1 = document.querySelector("h1");
+    if (h1 && isElementVisible(h1)) {
+      const h1t = (h1.innerText || "").trim();
+      if (/访问验证|安全验证|滑动验证|人机验证|安全检查/.test(h1t)) {
+        return { ok: true, is_challenge: true, reason: `页面主标题提示: ${h1t}` };
+      }
+    }
+
+    // 检测常见验证码/滑块/登录拦截组件（极验、阿里云滑块、腾讯防水墙、各平台登录弹窗）
+    const widgetSelectors = [
+      ".geetest_panel",
+      ".geetest_popup_box",
+      ".nc_wrapper",
+      ".nc-container",
+      "#nc_1_n1z",
+      ".tcaptcha-transform",
+      ".verify-slider",
+      ".captcha-verify-container",
+      ".zp-passport-widget",
+      "iframe[src*='captcha']",
+      "iframe[src*='verify']",
+      "iframe[src*='tcaptcha']"
+    ];
+    for (const sel of widgetSelectors) {
+      const el = document.querySelector(sel);
+      if (el && isElementVisible(el)) {
+        return { ok: true, is_challenge: true, reason: `检测到验证组件 (${sel})` };
+      }
+    }
+
+    // 检测可见短弹窗中的验证/登录关键词
+    const modals = document.querySelectorAll(
+      ".el-dialog, .van-popup, [role='dialog'], [class*='login-modal'], [class*='verify'], [class*='captcha']"
+    );
+    for (const m of modals) {
+      if (!isElementVisible(m)) continue;
+      const t = (m.innerText || "").replace(/\s+/g, " ").trim();
+      if (
+        t.length > 0 &&
+        t.length < 450 &&
+        /滑动完成验证|拖动滑块|点击完成验证|请完成安全验证|安全验证|人机验证|短信登录|密码登录|扫码登录|验证码登录|请先登录/.test(
+          t
+        )
+      ) {
+        return { ok: true, is_challenge: true, reason: `检测到验证/登录弹窗: ${t.slice(0, 60)}` };
+      }
+    }
+
+    return { ok: true, is_challenge: false, reason: "" };
+  }
+
   // 注册消息监听器：支持同步指令与异步指令（collect_jobs）
   chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
     // 异步指令：智联招聘分栏搜索页单卡片直投（左侧点卡片 + 右侧点立即投递）
@@ -2022,6 +2093,8 @@
         sendResponse(handleQuerySelector(req));
       } else if (req.cmd === "banner") {
         sendResponse(handleBanner(req.show !== false, req.message));
+      } else if (req.cmd === "check_risk_challenge") {
+        sendResponse(handleCheckRiskChallenge());
       } else {
         sendResponse({ ok: false, error: `未知指令: ${req.cmd}` });
       }

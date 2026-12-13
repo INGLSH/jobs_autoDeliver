@@ -1110,10 +1110,16 @@
           </div>
 
           <div class="field">
-            <label class="chip">
-              <input id="backgroundTab" type="checkbox" checked />
-              后台静默单标签页投递（仅遇风控验证时置顶提醒）
-            </label>
+            <div class="chip-group">
+              <label class="chip">
+                <input id="backgroundTab" type="checkbox" checked />
+                后台静默单标签页投递（仅遇风控验证时置顶提醒）
+              </label>
+              <label class="chip">
+                <input id="skipOnError" type="checkbox" checked />
+                异常时自动跳过（无投递按钮/已下线自动跳过；遇风控验证仍会置顶提醒）
+              </label>
+            </div>
           </div>
 
           <div class="form-footer">
@@ -1815,7 +1821,8 @@
           const v = parseInt(document.getElementById("dailyLimit").value, 10);
           return Number.isNaN(v) ? 150 : Math.max(0, v);
         })(),
-        background_tab: document.getElementById("backgroundTab").checked
+        background_tab: document.getElementById("backgroundTab").checked,
+        skip_on_error: document.getElementById("skipOnError").checked
       };
     }
 
@@ -1841,6 +1848,7 @@
       document.getElementById("intervalSecs").value = cfg.interval_secs || 2;
       document.getElementById("dailyLimit").value = cfg.daily_limit ?? 150;
       document.getElementById("backgroundTab").checked = cfg.background_tab !== false;
+      document.getElementById("skipOnError").checked = cfg.skip_on_error !== false;
 
       const jt = cfg.job_type || "";
       const jtInput = document.querySelector(`input[name="jobType"][value="${jt}"]`);

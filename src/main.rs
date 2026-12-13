@@ -137,6 +137,10 @@ async fn api_delete_pending(
         Err(e) => Json(json!({ "ok": false, "error": e })),
     }
 }
+const EXPECTED_EXT_VERSION: &str = "0.3.0";
+static EXT_AUTO_RELOAD_ATTEMPTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 async fn ws_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
@@ -144,6 +148,31 @@ async fn ws_upgrade(
     ws.max_message_size(16 * 1024 * 1024)
         .on_upgrade(move |socket| async move {
             let log_state = state.clone();
+            let check_state = state.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                let info = check_state.bridge.call("ext_info", json!({}), 4).await;
+                if let Some(ver) = info.get("ext_version").and_then(|v| v.as_str()) {
+                    if ver < EXPECTED_EXT_VERSION
+                        && !EXT_AUTO_RELOAD_ATTEMPTED
+                            .swap(true, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        check_state
+                            .push_log(
+                                "info",
+                                format!(
+                                    "检测到浏览器扩展为旧版（{}），正在自动热重载升级至 {}...",
+                                    ver, EXPECTED_EXT_VERSION
+                                ),
+                            )
+                            .await;
+                        let _ = check_state
+                            .bridge
+                            .call("reload_extension", json!({}), 4)
+                            .await;
+                    }
+                }
+            });
             state
                 .bridge
                 .clone()

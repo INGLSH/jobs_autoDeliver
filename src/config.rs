@@ -128,10 +128,16 @@ pub struct DeliverConfig {
     pub daily_limit: usize,
     #[serde(default = "default_background_tab")]
     pub background_tab: bool,
+    /// 未找到投递按钮或岗位已下线等页面异常时自动跳过（检测到风控验证/登录拦截仍会置顶提醒人工处理）
+    #[serde(default = "default_skip_on_error")]
+    pub skip_on_error: bool,
 }
 
 fn default_platform() -> String {
     "boss".to_string()
+}
+fn default_skip_on_error() -> bool {
+    true
 }
 fn default_per_keyword_count() -> usize {
     30
@@ -221,6 +227,7 @@ impl Default for DeliverConfig {
             interval_secs: default_interval_secs(),
             daily_limit: default_daily_limit(),
             background_tab: default_background_tab(),
+            skip_on_error: default_skip_on_error(),
         }
     }
 }
