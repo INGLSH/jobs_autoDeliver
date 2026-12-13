@@ -396,8 +396,14 @@
     };
   }
 
+  function getJob51Cards() {
+    const direct = document.querySelectorAll(".joblist-item");
+    if (direct.length > 0) return Array.from(direct);
+    return Array.from(document.querySelectorAll(".j_joblist .e"));
+  }
+
   function getJob51PageSignature() {
-    const cards = document.querySelectorAll(".joblist-item, .j_joblist .e, div[class*='joblist-item']");
+    const cards = getJob51Cards();
     if (cards.length === 0) return "";
     const first = extractJob51CardInfo(cards[0]);
     const last = extractJob51CardInfo(cards[cards.length - 1]);
@@ -496,7 +502,7 @@
   }
 
   function scanJob51JobsIntoMap(jobMap, pageIdx = 1) {
-    const cards = document.querySelectorAll(".joblist-item, .j_joblist .e, div[class*='joblist-item']");
+    const cards = getJob51Cards();
     const baseSearchUrl = location.href.split("#")[0];
     for (const card of cards) {
       const info = extractJob51CardInfo(card);
@@ -664,9 +670,7 @@
   }
 
   function findJob51CardOnPage(targetJobId, targetTitle, targetCompany) {
-    const cards = Array.from(
-      document.querySelectorAll(".joblist-item, .j_joblist .e, div[class*='joblist-item']")
-    );
+    const cards = getJob51Cards();
     const parsed = cards.map(extractJob51CardInfo);
 
     if (targetJobId) {
@@ -706,10 +710,7 @@
 
     // 等待列表卡片渲染完成（首次打开或刚跳转搜索页）
     const waitDeadline = Date.now() + 5000;
-    while (
-      Date.now() < waitDeadline &&
-      document.querySelectorAll(".joblist-item, .j_joblist .e, div[class*='joblist-item']").length === 0
-    ) {
+    while (Date.now() < waitDeadline && getJob51Cards().length === 0) {
       if (detectJob51VerifyOrLogin()) {
         return { ok: true, status: "need_verify", message: "检测到 51job 验证/登录提示" };
       }
