@@ -841,20 +841,33 @@
               <div class="field-head"><span class="field-label">每周出勤天数（days）</span></div>
               <div class="chip-group">
                 <label class="chip"><input type="radio" name="sxsDays" value="" onchange="updateUrlPreview()" /> 不限</label>
-                <label class="chip"><input type="radio" name="sxsDays" value="3" onchange="updateUrlPreview()" /> 3天/周</label>
-                <label class="chip"><input type="radio" name="sxsDays" value="4" onchange="updateUrlPreview()" /> 4天/周</label>
-                <label class="chip"><input type="radio" name="sxsDays" value="5" onchange="updateUrlPreview()" /> 5天/周</label>
+                <label class="chip"><input type="radio" name="sxsDays" value="1" onchange="updateUrlPreview()" /> 一天</label>
+                <label class="chip"><input type="radio" name="sxsDays" value="2" onchange="updateUrlPreview()" /> 两天</label>
+                <label class="chip"><input type="radio" name="sxsDays" value="3" onchange="updateUrlPreview()" /> 三天</label>
+                <label class="chip"><input type="radio" name="sxsDays" value="4" onchange="updateUrlPreview()" /> 四天</label>
+                <label class="chip"><input type="radio" name="sxsDays" value="5" onchange="updateUrlPreview()" /> 五天</label>
+                <label class="chip"><input type="radio" name="sxsDays" value="6" onchange="updateUrlPreview()" /> 六天及以上</label>
               </div>
             </div>
 
             <div class="field">
-              <div class="field-head"><span class="field-label">实习时长（months）</span></div>
+              <div class="field-head"><span class="field-label">实习月份（months）</span></div>
               <div class="chip-group">
                 <label class="chip"><input type="radio" name="sxsMonths" value="" onchange="updateUrlPreview()" /> 不限</label>
-                <label class="chip"><input type="radio" name="sxsMonths" value="1" onchange="updateUrlPreview()" /> 1个月</label>
-                <label class="chip"><input type="radio" name="sxsMonths" value="2" onchange="updateUrlPreview()" /> 2个月</label>
-                <label class="chip"><input type="radio" name="sxsMonths" value="3" onchange="updateUrlPreview()" /> 3个月</label>
-                <label class="chip"><input type="radio" name="sxsMonths" value="6" onchange="updateUrlPreview()" /> 6个月</label>
+                <label class="chip"><input type="radio" name="sxsMonths" value="1" onchange="updateUrlPreview()" /> 一月</label>
+                <label class="chip"><input type="radio" name="sxsMonths" value="2" onchange="updateUrlPreview()" /> 两月</label>
+                <label class="chip"><input type="radio" name="sxsMonths" value="3" onchange="updateUrlPreview()" /> 三月</label>
+                <label class="chip"><input type="radio" name="sxsMonths" value="4" onchange="updateUrlPreview()" /> 三月以上</label>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-head"><span class="field-label">转正机会（official）</span></div>
+              <div class="chip-group">
+                <label class="chip"><input type="radio" name="sxsOfficial" value="" onchange="updateUrlPreview()" /> 不限</label>
+                <label class="chip"><input type="radio" name="sxsOfficial" value="entry" onchange="updateUrlPreview()" /> 提供转正</label>
+                <label class="chip"><input type="radio" name="sxsOfficial" value="no_entry" onchange="updateUrlPreview()" /> 不提供转正</label>
+                <label class="chip"><input type="radio" name="sxsOfficial" value="discuss" onchange="updateUrlPreview()" /> 面议</label>
               </div>
             </div>
           </div>
@@ -1382,6 +1395,7 @@
       const sxsDegreeEl = document.querySelector('input[name="sxsDegree"]:checked');
       const sxsDaysEl = document.querySelector('input[name="sxsDays"]:checked');
       const sxsMonthsEl = document.querySelector('input[name="sxsMonths"]:checked');
+      const sxsOfficialEl = document.querySelector('input[name="sxsOfficial"]:checked');
 
       return {
         platform: currentPlatform,
@@ -1406,6 +1420,7 @@
         sxs_degree: sxsDegreeEl ? sxsDegreeEl.value : "",
         sxs_days: sxsDaysEl ? sxsDaysEl.value : "",
         sxs_months: sxsMonthsEl ? sxsMonthsEl.value : "",
+        sxs_official: sxsOfficialEl ? sxsOfficialEl.value : "",
         interval_secs: parseInt(document.getElementById("intervalSecs").value, 10) || 2,
         daily_limit: (() => {
           const v = parseInt(document.getElementById("dailyLimit").value, 10);
@@ -1463,6 +1478,8 @@
       if (sxsDy) sxsDy.checked = true;
       const sxsM = document.querySelector(`input[name="sxsMonths"][value="${cfg.sxs_months ?? ""}"]`);
       if (sxsM) sxsM.checked = true;
+      const sxsOff = document.querySelector(`input[name="sxsOfficial"][value="${cfg.sxs_official ?? ""}"]`);
+      if (sxsOff) sxsOff.checked = true;
 
       applyPlatformView();
     }
@@ -1493,15 +1510,9 @@
         params.push("scene=condition");
         url = "https://www.liepin.com/zhaopin/?" + params.join("&");
       } else if (currentPlatform === "shixiseng") {
-        const firstCity = activeCities[0] || "";
-        const params = ["page=1"];
-        if (cfg.sxs_type) params.push("type=" + encodeURIComponent(cfg.sxs_type));
-        if (firstKw) params.push("keyword=" + encodeURIComponent(firstKw));
-        if (firstCity && firstCity !== "全国") params.push("city=" + encodeURIComponent(firstCity));
-        if (cfg.sxs_degree) params.push("degree=" + encodeURIComponent(cfg.sxs_degree));
-        if (cfg.sxs_days) params.push("days=" + encodeURIComponent(cfg.sxs_days));
-        if (cfg.sxs_months) params.push("months=" + encodeURIComponent(cfg.sxs_months));
-        url = "https://www.shixiseng.com/interns?" + params.join("&");
+        const firstCity = activeCities[0] && activeCities[0] !== "全国" ? activeCities[0] : "";
+        const sxsType = cfg.sxs_type || "intern";
+        url = `https://www.shixiseng.com/interns?page=1&type=${encodeURIComponent(sxsType)}&keyword=${encodeURIComponent(firstKw)}&area=&months=${encodeURIComponent(cfg.sxs_months || "")}&days=${encodeURIComponent(cfg.sxs_days || "")}&degree=${encodeURIComponent(cfg.sxs_degree || "")}&official=${encodeURIComponent(cfg.sxs_official || "")}&enterprise=&salary=-0&publishTime=&sortType=&city=${encodeURIComponent(firstCity)}&internExtend=`;
       } else {
         const allPos = uniqueList([...cfg.positions, ...splitCodes(cfg.position_custom)]);
         document.getElementById("degreeCountTag").textContent = cfg.degree.length ? `已选 ${cfg.degree.length} 项` : "不限";

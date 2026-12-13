@@ -69,12 +69,15 @@ pub struct DeliverConfig {
     /// 实习僧学历要求 degree："" 不限 / "大专" / "本科" / "硕士" / "博士"
     #[serde(default = "default_sxs_degree")]
     pub sxs_degree: String,
-    /// 实习僧每周工作天数 days："" 不限 / "3" / "4" / "5"
+    /// 实习僧每周工作天数 days："" 不限 / "1"~"5" / "6" 六天及以上
     #[serde(default)]
     pub sxs_days: String,
-    /// 实习僧实习月数 months："" 不限 / "1" / "2" / "3" / "6"
+    /// 实习僧实习月份 months："" 不限 / "1" 一月 / "2" 两月 / "3" 三月 / "4" 三月以上
     #[serde(default)]
     pub sxs_months: String,
+    /// 实习僧转正机会 official："" 不限 / "entry" 提供转正 / "no_entry" 不提供转正 / "discuss" 面议
+    #[serde(default)]
+    pub sxs_official: String,
 
     // ===== 通用运行参数 =====
     #[serde(default = "default_interval_secs")]
@@ -147,6 +150,7 @@ impl Default for DeliverConfig {
             sxs_degree: default_sxs_degree(),
             sxs_days: String::new(),
             sxs_months: String::new(),
+            sxs_official: String::new(),
             interval_secs: default_interval_secs(),
             daily_limit: default_daily_limit(),
             background_tab: default_background_tab(),
@@ -339,42 +343,30 @@ pub fn build_search_url(platform: &str, cfg: &DeliverConfig, city_code: &str, ke
     }
 }
 
-/// 构造实习僧搜索页 URL：
-/// https://www.shixiseng.com/interns?page=1&type=intern&keyword=...&city=...&degree=...&days=...&months=...
+/// 构造实习僧搜索页 URL（与官网真实参数顺序和空字段保持完全一致）：
+/// https://www.shixiseng.com/interns?page=1&type=intern&keyword=...&area=&months=4&days=5&degree=...&official=entry&enterprise=&salary=-0&publishTime=&sortType=&city=...&internExtend=
 pub fn build_shixiseng_search_url(cfg: &DeliverConfig, city_name: &str, keyword: &str) -> String {
-    let mut params: Vec<String> = vec!["page=1".to_string()];
+    let sxs_type = if cfg.sxs_type.trim().is_empty() {
+        "intern"
+    } else {
+        cfg.sxs_type.trim()
+    };
+    let city = if city_name.trim() == "全国" {
+        ""
+    } else {
+        city_name.trim()
+    };
 
-    let sxs_type = cfg.sxs_type.trim();
-    if !sxs_type.is_empty() {
-        params.push(format!("type={}", urlencoding::encode(sxs_type)));
-    }
-
-    let kw = keyword.trim();
-    if !kw.is_empty() {
-        params.push(format!("keyword={}", urlencoding::encode(kw)));
-    }
-
-    let city = city_name.trim();
-    if !city.is_empty() && city != "全国" {
-        params.push(format!("city={}", urlencoding::encode(city)));
-    }
-
-    let deg = cfg.sxs_degree.trim();
-    if !deg.is_empty() {
-        params.push(format!("degree={}", urlencoding::encode(deg)));
-    }
-
-    let days = cfg.sxs_days.trim();
-    if !days.is_empty() {
-        params.push(format!("days={}", urlencoding::encode(days)));
-    }
-
-    let months = cfg.sxs_months.trim();
-    if !months.is_empty() {
-        params.push(format!("months={}", urlencoding::encode(months)));
-    }
-
-    format!("https://www.shixiseng.com/interns?{}", params.join("&"))
+    format!(
+        "https://www.shixiseng.com/interns?page=1&type={}&keyword={}&area=&months={}&days={}&degree={}&official={}&enterprise=&salary=-0&publishTime=&sortType=&city={}&internExtend=",
+        urlencoding::encode(sxs_type),
+        urlencoding::encode(keyword.trim()),
+        urlencoding::encode(cfg.sxs_months.trim()),
+        urlencoding::encode(cfg.sxs_days.trim()),
+        urlencoding::encode(cfg.sxs_degree.trim()),
+        urlencoding::encode(cfg.sxs_official.trim()),
+        urlencoding::encode(city),
+    )
 }
 
 pub fn build_boss_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {
@@ -510,21 +502,31 @@ mod tests {
     fn test_build_shixiseng_search_url() {
         let cfg = DeliverConfig {
             platform: "shixiseng".to_string(),
-            sxs_cities: vec!["北京".to_string()],
+            sxs_cities: vec!["南京".to_string()],
             sxs_type: "intern".to_string(),
             sxs_degree: "本科".to_string(),
-            sxs_days: "4".to_string(),
-            sxs_months: "3".to_string(),
+            sxs_days: "5".to_string(),
+            sxs_months: "4".to_string(),
+            sxs_official: "entry".to_string(),
             ..Default::default()
         };
         assert_eq!(
-            build_search_url("shixiseng", &cfg, "北京", "算法实习生"),
-            "https://www.shixiseng.com/interns?page=1&type=intern&keyword=%E7%AE%97%E6%B3%95%E5%AE%9E%E4%B9%A0%E7%94%9F&city=%E5%8C%97%E4%BA%AC&degree=%E6%9C%AC%E7%A7%91&days=4&months=3"
+            build_search_url("shixiseng", &cfg, "南京", "AI应用"),
+            "https://www.shixiseng.com/interns?page=1&type=intern&keyword=AI%E5%BA%94%E7%94%A8&area=&months=4&days=5&degree=%E6%9C%AC%E7%A7%91&official=entry&enterprise=&salary=-0&publishTime=&sortType=&city=%E5%8D%97%E4%BA%AC&internExtend="
         );
-        // 选择“全国”时不传 city 参数
+
+        let unlimited = DeliverConfig {
+            platform: "shixiseng".to_string(),
+            sxs_type: "intern".to_string(),
+            sxs_degree: "".to_string(),
+            sxs_days: "".to_string(),
+            sxs_months: "".to_string(),
+            sxs_official: "".to_string(),
+            ..Default::default()
+        };
         assert_eq!(
-            build_search_url("shixiseng", &cfg, "全国", "Python"),
-            "https://www.shixiseng.com/interns?page=1&type=intern&keyword=Python&degree=%E6%9C%AC%E7%A7%91&days=4&months=3"
+            build_search_url("shixiseng", &unlimited, "南京", "AI应用"),
+            "https://www.shixiseng.com/interns?page=1&type=intern&keyword=AI%E5%BA%94%E7%94%A8&area=&months=&days=&degree=&official=&enterprise=&salary=-0&publishTime=&sortType=&city=%E5%8D%97%E4%BA%AC&internExtend="
         );
     }
 }

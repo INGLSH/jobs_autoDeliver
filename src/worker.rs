@@ -793,15 +793,15 @@ async fn deliver_single_liepin_job(state: &Arc<AppState>, tab_id: u64) -> bool {
     true
 }
 
-/// 实习僧单岗位投递流程：投个简历 -> 确认投递（使用平台已上传简历）
+/// 实习僧单岗位投递流程：进入岗位详情页 -> 点击“投个简历”(div.resume_apply.com_res) -> 点击“确认投递”
 async fn deliver_single_shixiseng_job(state: &Arc<AppState>, tab_id: u64) -> bool {
-    let clickable_sel = "button, a, div[role='button'], div, span";
+    let apply_sel = "div.resume_apply, .resume_apply, button, a, div, span";
 
     // 1. 等待并点击“投个简历”（超时 8 秒缺失则置顶提醒人工验证）
     let apply_btn = wait_until_element_present(
         state,
         tab_id,
-        clickable_sel,
+        apply_sel,
         "实习僧「投个简历」按钮",
         "投个简历",
         8,
@@ -817,7 +817,7 @@ async fn deliver_single_shixiseng_job(state: &Arc<AppState>, tab_id: u64) -> boo
             "query_selector",
             json!({
                 "tab_id": tab_id,
-                "selector": clickable_sel,
+                "selector": apply_sel,
                 "text_contains": "投个简历",
                 "action": "click"
             }),
@@ -826,9 +826,9 @@ async fn deliver_single_shixiseng_job(state: &Arc<AppState>, tab_id: u64) -> boo
         .await;
     tokio::time::sleep(Duration::from_millis(1000)).await;
 
-    // 2. 若弹出简历选择确认弹窗，依次尝试点击“确认投递 / 确定投递 / 投递简历 / 确定”
-    let confirm_texts = ["确认投递", "确定投递", "投递简历", "发送简历", "立即投递"];
-    for _ in 0..4 {
+    // 2. 等待确认弹窗并点击“确认投递”
+    let confirm_texts = ["确认投递", "确定投递", "投递简历", "发送简历"];
+    for _ in 0..5 {
         if !wait_if_paused(state).await {
             return false;
         }
@@ -856,7 +856,6 @@ async fn deliver_single_shixiseng_job(state: &Arc<AppState>, tab_id: u64) -> boo
         tokio::time::sleep(Duration::from_millis(800)).await;
     }
 
-    // 部分岗位点击“投个简历”即直接投递成功，无二次确认弹框
     true
 }
 

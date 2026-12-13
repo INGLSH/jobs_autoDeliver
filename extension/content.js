@@ -436,11 +436,14 @@
         const salaryEl = card.querySelector(".day.font, .day, [class*='salary']");
         const areaEl = card.querySelector(".city.ellipsis, .city");
 
+        const rawSalary = salaryEl ? decodeBossSalary(salaryEl.innerText || "") : "";
+        const cleanSalary = /\d/.test(rawSalary) ? rawSalary : "薪资见详情";
+
         jobMap.set(dedupKey, {
           url: fullUrl,
           title: decodeBossSalary(linkEl.innerText || "") || "(未命名岗位)",
           company: companyEl ? (companyEl.innerText || "").replace(/\s+/g, " ").trim() : "",
-          salary: salaryEl ? decodeBossSalary(salaryEl.innerText || "") : "",
+          salary: cleanSalary,
           area: areaEl ? (areaEl.innerText || "").replace(/\s+/g, " ").trim() : ""
         });
       }
@@ -661,17 +664,26 @@
 
   /**
    * 动作 7：按 CSS 选择器（及可选文本过滤）检查、点击或输入元素
-   * 用于自动化流程中稳定检测特定元素（如“立即沟通/继续沟通”、聊天输入框、关闭简化层按钮）
+   * 当传入 textContains 时，优先返回文字最精确/最紧致的内层匹配节点，避免误点包含该文字的外层父容器 div。
    */
   function findBySelector(selector, textContains = "", requireVisible = true) {
     const nodes = document.querySelectorAll(selector);
+    let best = null;
     for (const el of nodes) {
       if (requireVisible && !isElementVisible(el)) continue;
       const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
-      if (textContains && !text.includes(textContains)) continue;
-      return { el, text };
+      if (!textContains) {
+        return { el, text };
+      }
+      if (!text.includes(textContains)) continue;
+      if (text === textContains) {
+        // 精确相等时优先取最内层（后出现的子元素通常比外层 div 更精确）
+        best = { el, text };
+      } else if (!best || text.length < best.text.length) {
+        best = { el, text };
+      }
     }
-    return null;
+    return best;
   }
 
   function handleQuerySelector(req) {
