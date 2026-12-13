@@ -118,7 +118,7 @@ async function handleCommand(req) {
     if (req.cmd === "ext_info") {
       return {
         ok: true,
-        ext_version: "0.2.8",
+        ext_version: "0.2.9",
         extension_id: chrome.runtime.id
       };
     }
@@ -259,6 +259,53 @@ async function sendToContentScript(tabId, req) {
     return await chrome.tabs.sendMessage(tabId, req);
   }
 }
+
+/**
+ * 在页面 MAIN world 将智联 div.job-card 的 Vue job 属性同步到 DOM data-zl-* 属性，
+ * 供隔离世界的 content.js 直接读取完整岗位名、公司名、薪资与唯一 jobNumber（即使标签页未激活）。
+ */
+async function annotateZhilianCardsInMainWorld(tabId) {
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: () => {
+        const cards = document.querySelectorAll("div.job-card");
+        let count = 0;
+        for (const card of cards) {
+          const v = card.__vue__;
+          const j = v && v._props ? v._props.job : null;
+          if (!j) continue;
+          if (j.number) card.dataset.zlId = String(j.number).trim();
+          else if (j.jobId) card.dataset.zlId = String(j.jobId).trim();
+          if (j.name) card.dataset.zlTitle = String(j.name).trim();
+          if (j.companyName) card.dataset.zlCompany = String(j.companyName).trim();
+          if (j.salary60 || j.salaryReal) {
+            card.dataset.zlSalary = String(j.salary60 || j.salaryReal || "").trim();
+          }
+          const area = [j.workCity, j.cityDistrict, j.streetName].filter(Boolean).join(" ");
+          if (area) card.dataset.zlArea = area;
+          count += 1;
+        }
+        return count;
+      }
+    });
+    return { ok: true, annotated: results?.[0]?.result || 0 };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+// 接收 content.js 发来的内部请求（如智联卡片 Vue 数据同步）
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.internal === "annotate_zhilian" && sender?.tab?.id) {
+    annotateZhilianCardsInMainWorld(sender.tab.id)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    return true;
+  }
+  return false;
+});
 
 /**
  * 保活心跳（非常关键的 Chrome MV3 知识点）：

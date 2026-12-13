@@ -10,7 +10,8 @@ use crate::bridge::BrowserBridge;
 use crate::browser::log_file_path;
 use crate::config::{
     DeliverConfig, JobItem, build_search_url, build_shixiseng_search_url_page, city_display_name,
-    decode_boss_salary, effective_cities, normalize_platform, parse_job51_url, split_keywords,
+    decode_boss_salary, effective_cities, normalize_platform, parse_job51_url, parse_zhilian_url,
+    split_keywords,
 };
 use crate::db::{JobDb, PLATFORM_BOSS};
 use base64::Engine;
@@ -493,7 +494,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
         }
         "shixiseng" => ".intern-wrap, a[href*='/intern/'], a[href*='/s_item/']",
         "job51" => ".joblist-item, span.jname, .j_joblist .e",
-        "zhilian" => "div.joblist-box__item, a.jobinfo__name, a[href*='jobdetail/']",
+        "zhilian" => "div.job-card, div.joblist-box__item, a.jobinfo__name, a[href*='jobdetail/']",
         "nowcoder" => ".job-card-item, a[href*='/jobs/detail/']",
         _ => "li.job-card-box, li.job-card-wrapper, a[href*='/job_detail/']",
     };
@@ -764,7 +765,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
             // 通用扩展版本检查：避免浏览器加载了旧目录扩展导致静默返回 0 条
             if platform == "job51" || platform == "zhilian" || platform == "nowcoder" {
                 let ver = res.get("ext_version").and_then(|v| v.as_str()).unwrap_or("");
-                if ver.is_empty() || (platform == "job51" && ver < "0.2.8") {
+                if ver.is_empty() || ((platform == "job51" || platform == "zhilian") && ver < "0.2.9") {
                     state
                         .push_log(
                             "error",
@@ -1124,7 +1125,7 @@ async fn deliver_job51_search_card(
                 state
                     .push_log(
                         "info",
-                        "该岗位需跳转企业外部招聘平台单独申请，已关闭提示并记录跳过。",
+                        "该岗位需跳转应届生或企业外部招聘平台单独申请，已立即关闭弹窗并跳过。",
                     )
                     .await;
                 return Job51DeliverOutcome::Delivered;
@@ -1295,6 +1296,136 @@ async fn deliver_single_job51_job(state: &Arc<AppState>, tab_id: u64) -> bool {
     true
 }
 
+/// 智联招聘分栏搜索页单卡片直投（不跳转详情页：左侧点击 div.job-card -> 右侧点击 button.job-detail-summary__apply）
+async fn deliver_zhilian_search_card(
+    state: &Arc<AppState>,
+    tab_id: u64,
+    job_id: &str,
+    title: &str,
+    company: &str,
+) -> Job51DeliverOutcome {
+    for attempt in 0..2 {
+        let res = state
+            .bridge
+            .call(
+                "apply_zhilian_card",
+                json!({
+                    "tab_id": tab_id,
+                    "job_id": job_id,
+                    "title": title,
+                    "company": company
+                }),
+                35,
+            )
+            .await;
+
+        if !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let err = res
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("未知错误");
+            if err.contains("未知指令") {
+                state
+                    .push_log(
+                        "error",
+                        "检测到浏览器中加载的扩展版本过旧，不支持新版智联右侧面板直投！请刷新扩展至 0.2.9。",
+                    )
+                    .await;
+                return Job51DeliverOutcome::Abort;
+            }
+            state
+                .push_log("warn", format!("智联卡片投递调用失败：{}", err))
+                .await;
+            return Job51DeliverOutcome::Skipped;
+        }
+
+        let status = res.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        match status {
+            "applied" => return Job51DeliverOutcome::Delivered,
+            "already_applied" => {
+                state
+                    .push_log("info", "该岗位在智联招聘已投递，已同步写入去重库并跳过。")
+                    .await;
+                return Job51DeliverOutcome::Delivered;
+            }
+            "daily_limit" => {
+                state
+                    .push_log(
+                        "warn",
+                        "检测到智联招聘今日投递已达上限，已停止本次投递，剩余待投岗位已保留在队列中。",
+                    )
+                    .await;
+                return Job51DeliverOutcome::DailyLimit;
+            }
+            "need_verify" => {
+                if attempt == 0 {
+                    state
+                        .push_log(
+                            "warn",
+                            "⚠️ 检测到智联招聘登录或安全验证，已置顶浏览器标签页，请手动完成后自动继续...",
+                        )
+                        .await;
+                    let _ = state
+                        .bridge
+                        .call("focus_tab", json!({ "tab_id": tab_id }), 6)
+                        .await;
+                    let _ = state
+                        .bridge
+                        .call(
+                            "notify",
+                            json!({
+                                "title": "智联招聘需要人工验证/登录",
+                                "message": "请在已置顶的浏览器窗口中完成登录或验证，完成后自动继续投递。"
+                            }),
+                            6,
+                        )
+                        .await;
+                    let _ = state
+                        .bridge
+                        .call(
+                            "banner",
+                            json!({
+                                "tab_id": tab_id,
+                                "show": true,
+                                "message": "⚠️ 检测到智联招聘登录或安全验证！请手动完成后稍候，程序会自动继续投递。"
+                            }),
+                            6,
+                        )
+                        .await;
+                    let ready = wait_until_element_present(
+                        state,
+                        tab_id,
+                        "div.job-card, button.job-detail-summary__apply",
+                        "智联岗位列表",
+                        "",
+                        3,
+                        None,
+                    )
+                    .await;
+                    let _ = state
+                        .bridge
+                        .call("banner", json!({ "tab_id": tab_id, "show": false }), 5)
+                        .await;
+                    if ready.is_none() || !wait_if_paused(state).await {
+                        return Job51DeliverOutcome::Abort;
+                    }
+                    continue;
+                }
+                return Job51DeliverOutcome::Skipped;
+            }
+            _ => {
+                let msg = res
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("未在当前搜索列表中找到该岗位卡片");
+                state.push_log("warn", format!("智联跳过：{}", msg)).await;
+                return Job51DeliverOutcome::Skipped;
+            }
+        }
+    }
+    Job51DeliverOutcome::Skipped
+}
+
 /// 智联招聘单岗位投递流程：检测已投递状态 -> 点击“申请职位/立即投递” -> 如有确认弹框点击确认
 async fn deliver_single_zhilian_job(state: &Arc<AppState>, tab_id: u64) -> bool {
     let apply_sel = "button.a-job-apply-button, button.collect-and-apply__btn, button, a, div[role='button'], span";
@@ -1380,11 +1511,13 @@ async fn deliver_single_zhilian_job(state: &Arc<AppState>, tab_id: u64) -> bool 
     true
 }
 
-/// 牛客网单岗位投递流程（原生 Chrome 实测按钮为 button.el-button--primary 「立即申请」）：
-/// 检测已投递/已申请 -> 点击「立即申请/立即投递」 -> 如有简历确认弹窗点击「确认投递/确定」
+/// 牛客网单岗位两步投递流程（原生 Chrome 实测 DOM）：
+/// 1. 详情页主按钮：button.el-button--primary 「立即申请」
+/// 2. 弹出选择简历弹窗 .el-dialog（“申请职位 / 选择投递简历”）-> 点击 .el-dialog button.el-button--primary 「投递简历」
 async fn deliver_single_nowcoder_job(state: &Arc<AppState>, tab_id: u64) -> bool {
-    let apply_sel = "button.el-button--primary, button, a, div[role='button'], span";
+    let apply_sel = "button.el-button--primary, button, a, div[role='button']";
 
+    // 先检查主操作区按钮是否已处于「已投递 / 已申请」状态（仅查按钮，避免正文或导航文字误判）
     for done_txt in ["已投递", "已申请"] {
         let check = state
             .bridge
@@ -1392,7 +1525,7 @@ async fn deliver_single_nowcoder_job(state: &Arc<AppState>, tab_id: u64) -> bool
                 "query_selector",
                 json!({
                     "tab_id": tab_id,
-                    "selector": "button, span, div",
+                    "selector": "button.el-button, button",
                     "text_contains": done_txt,
                     "action": "check"
                 }),
@@ -1409,6 +1542,7 @@ async fn deliver_single_nowcoder_job(state: &Arc<AppState>, tab_id: u64) -> bool
         }
     }
 
+    // 第 1 步：等待并点击详情页「立即申请」按钮
     let btn = wait_until_element_present(
         state,
         tab_id,
@@ -1423,44 +1557,93 @@ async fn deliver_single_nowcoder_job(state: &Arc<AppState>, tab_id: u64) -> bool
         return false;
     }
 
-    for txt in ["立即申请", "立即投递", "投递简历"] {
-        let res = state
+    let click_step1 = state
+        .bridge
+        .call(
+            "query_selector",
+            json!({
+                "tab_id": tab_id,
+                "selector": "button.el-button--primary, button",
+                "text_contains": "立即申请",
+                "action": "click"
+            }),
+            10,
+        )
+        .await;
+    if !click_step1.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let _ = state
             .bridge
             .call(
                 "query_selector",
                 json!({
                     "tab_id": tab_id,
                     "selector": apply_sel,
-                    "text_contains": txt,
+                    "text_contains": "立即投递",
                     "action": "click"
                 }),
                 10,
             )
             .await;
-        if res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+    }
+
+    // 第 2 步：轮询等待选择简历弹窗 .el-dialog 出现并点击「投递简历」（最多等待 5 秒）
+    let mut step2_clicked = false;
+    for _ in 0..16 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if !wait_if_paused(state).await {
+            return false;
+        }
+        for label in ["投递简历", "确认投递", "立即投递", "确定", "提交"] {
+            let res = state
+                .bridge
+                .call(
+                    "query_selector",
+                    json!({
+                        "tab_id": tab_id,
+                        "selector": ".el-dialog button.el-button--primary, .el-dialog button, .el-dialog__wrapper button",
+                        "text_contains": label,
+                        "action": "click"
+                    }),
+                    6,
+                )
+                .await;
+            if res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+                step2_clicked = true;
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                break;
+            }
+        }
+        if step2_clicked {
             break;
         }
-    }
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-
-    for label in ["确认投递", "立即投递", "确定", "提交"] {
-        let res = state
+        // 若未弹窗但按钮已直接变为「已投递/已申请」，也视为完成
+        let done_now = state
             .bridge
             .call(
                 "query_selector",
                 json!({
                     "tab_id": tab_id,
-                    "selector": ".el-dialog button, button, a",
-                    "text_contains": label,
-                    "action": "click"
+                    "selector": "button.el-button, button",
+                    "text_contains": "已投递",
+                    "action": "check"
                 }),
-                6,
+                5,
             )
             .await;
-        if res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
-            tokio::time::sleep(Duration::from_millis(1000)).await;
+        if done_now.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            step2_clicked = true;
             break;
         }
+    }
+
+    if !step2_clicked {
+        state
+            .push_log(
+                "warn",
+                "牛客网点击「立即申请」后未检测到弹窗内的「投递简历」按钮（可能是外链网申岗位或需登录），已跳过。",
+            )
+            .await;
+        return false;
     }
 
     true
@@ -1546,15 +1729,23 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
             )
             .await;
 
+        let job_started = Instant::now();
+
         let job51_card_target = if platform == "job51" {
             parse_job51_url(&job.url)
         } else {
             None
         };
-        let target_nav_url = job51_card_target
+        let zhilian_card_target = if platform == "zhilian" {
+            parse_zhilian_url(&job.url)
+        } else {
+            None
+        };
+        let in_page_search_url: Option<&str> = job51_card_target
             .as_ref()
             .map(|(base, _, _)| base.as_str())
-            .unwrap_or(job.url.as_str());
+            .or_else(|| zhilian_card_target.as_ref().map(|(base, _)| base.as_str()));
+        let target_nav_url = in_page_search_url.unwrap_or(job.url.as_str());
 
         let tab_id = match deliver_tab_id {
             None => {
@@ -1580,13 +1771,13 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                 }
                 let tid = open_res.get("tab_id").and_then(|v| v.as_u64()).unwrap_or(0);
                 deliver_tab_id = Some(tid);
-                current_job51_search_url = job51_card_target.as_ref().map(|(base, _, _)| base.clone());
+                current_job51_search_url = in_page_search_url.map(|s| s.to_string());
                 tid
             }
             Some(tid) => {
-                // 51job 同一搜索列表页内的多个岗位无需重复刷新页面，直接复用当前列表页点击下一张卡片的“投递”按钮
-                if job51_card_target.is_some()
-                    && current_job51_search_url.as_deref() == Some(target_nav_url)
+                // 51job / 智联同一搜索列表页内的多个岗位无需重复刷新页面，直接复用当前分栏搜索页连续投递
+                if in_page_search_url.is_some()
+                    && current_job51_search_url.as_deref() == in_page_search_url
                 {
                     tid
                 } else {
@@ -1608,12 +1799,10 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                         }
                         let new_tid = reopen.get("tab_id").and_then(|v| v.as_u64()).unwrap_or(0);
                         deliver_tab_id = Some(new_tid);
-                        current_job51_search_url =
-                            job51_card_target.as_ref().map(|(base, _, _)| base.clone());
+                        current_job51_search_url = in_page_search_url.map(|s| s.to_string());
                         new_tid
                     } else {
-                        current_job51_search_url =
-                            job51_card_target.as_ref().map(|(base, _, _)| base.clone());
+                        current_job51_search_url = in_page_search_url.map(|s| s.to_string());
                         tid
                     }
                 }
@@ -1639,7 +1828,18 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                 deliver_single_job51_job(&state, tab_id).await
             }
         } else if platform == "zhilian" {
-            deliver_single_zhilian_job(&state, tab_id).await
+            if let Some((_, ref jid)) = zhilian_card_target {
+                match deliver_zhilian_search_card(&state, tab_id, jid, &job.title, &job.company).await {
+                    Job51DeliverOutcome::Delivered => true,
+                    Job51DeliverOutcome::Skipped => false,
+                    Job51DeliverOutcome::DailyLimit | Job51DeliverOutcome::Abort => {
+                        stop_delivery_loop = true;
+                        false
+                    }
+                }
+            } else {
+                deliver_single_zhilian_job(&state, tab_id).await
+            }
         } else if platform == "nowcoder" {
             deliver_single_nowcoder_job(&state, tab_id).await
         } else {
@@ -1746,7 +1946,12 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
         }
 
         if seq < total && !state.should_stop() {
-            tokio::time::sleep(Duration::from_secs(cfg.interval_secs.max(1))).await;
+            // 按单次投递起始时间扣除页面操作本身耗时，确保总节奏贴近设定的 interval_secs（保底 250ms 缓冲）
+            let target_gap = Duration::from_secs(cfg.interval_secs.max(1));
+            let remaining_gap = target_gap
+                .saturating_sub(job_started.elapsed())
+                .max(Duration::from_millis(250));
+            tokio::time::sleep(remaining_gap).await;
         }
     }
 

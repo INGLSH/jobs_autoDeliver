@@ -98,10 +98,13 @@ pub struct DeliverConfig {
     pub zhilian_cities: Vec<String>,
     #[serde(default)]
     pub zhilian_custom_cities: Vec<CustomCity>,
-    /// 智联学历 el："" 不限 / "5" 大专 / "4" 本科 / "3" 硕士 / "1" 博士
+    /// 智联工作性质 et："" 不限 / "2" 全职 / "1" 兼职 / "4" 实习 / "5" 校园
+    #[serde(default)]
+    pub zhilian_et: String,
+    /// 智联学历 el："" 不限 / "9" 初中及以下 / "7" 高中 / "12" 中专/中技 / "5" 大专 / "4" 本科 / "3" 硕士 / "10" MBA / "1" 博士
     #[serde(default)]
     pub zhilian_edu: String,
-    /// 智联工作经验 we："" 不限 / "0000" 无需经验 / "0001" 1年以下 / "0103" 1-3年 / "0305" 3-5年 / "0510" 5-10年
+    /// 智联工作经验 we："" 全部 / "-1" 经验不限 / "0001" 1年以下 / "0103" 1-3年 / "0305" 3-5年 / "0510" 5-10年 / "1099" 10年以上
     #[serde(default)]
     pub zhilian_workexp: String,
 
@@ -205,6 +208,7 @@ impl Default for DeliverConfig {
             job51_workyear: String::new(),
             zhilian_cities: default_zhilian_cities(),
             zhilian_custom_cities: Vec::new(),
+            zhilian_et: String::new(),
             zhilian_edu: String::new(),
             zhilian_workexp: String::new(),
             nowcoder_cities: default_nowcoder_cities(),
@@ -503,32 +507,32 @@ pub fn build_nowcoder_search_url(cfg: &DeliverConfig, city_name: &str, keyword: 
     format!("{}?{}", base, params.join("&"))
 }
 
-/// 构造智联招聘搜索页 URL：
-/// https://www.zhaopin.com/sou/jl635/p1?kw=Python&el=4&we=0000
+/// 构造智联招聘新版分栏搜索页 URL：
+/// https://www.zhaopin.com/jobs/?jl=635&kw=Python&et=5&el=4&we=0103
 pub fn build_zhilian_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {
     let jl = if city_code.trim().is_empty() {
         "489"
     } else {
         city_code.trim()
     };
-    let mut params: Vec<String> = Vec::new();
+    let mut params: Vec<String> = vec![format!("jl={}", urlencoding::encode(jl))];
     let kw = keyword.trim();
     if !kw.is_empty() {
         params.push(format!("kw={}", urlencoding::encode(kw)));
     }
+    let et = cfg.zhilian_et.trim();
+    if !et.is_empty() && et != "-1" {
+        params.push(format!("et={}", urlencoding::encode(et)));
+    }
     let edu = cfg.zhilian_edu.trim();
-    if !edu.is_empty() {
+    if !edu.is_empty() && edu != "-1" {
         params.push(format!("el={}", urlencoding::encode(edu)));
     }
     let we = cfg.zhilian_workexp.trim();
-    if !we.is_empty() {
+    if !we.is_empty() && we != "-99" {
         params.push(format!("we={}", urlencoding::encode(we)));
     }
-    if params.is_empty() {
-        format!("https://www.zhaopin.com/sou/jl{}/p1", jl)
-    } else {
-        format!("https://www.zhaopin.com/sou/jl{}/p1?{}", jl, params.join("&"))
-    }
+    format!("https://www.zhaopin.com/jobs/?{}", params.join("&"))
 }
 
 /// 构造前程无忧 51job 搜索页 URL：
@@ -667,7 +671,7 @@ pub fn build_liepin_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &s
     format!("https://www.liepin.com/zhaopin/?{}", params.join("&"))
 }
 
-/// 去掉 URL 的 query 参数用于去重（兼容各平台；51job 列表页直投模式使用 #job51_id=<id> 作为唯一键）
+/// 去掉 URL 的 query 参数用于去重（兼容各平台；51job / 智联列表页直投模式分别使用 #job51_id / #zl_id 作为唯一键）
 pub fn dedup_key(url: &str) -> String {
     if let Some((_, frag)) = url.split_once('#') {
         for part in frag.split('&') {
@@ -676,9 +680,31 @@ pub fn dedup_key(url: &str) -> String {
                     return format!("job51:{}", id);
                 }
             }
+            if let Some(id) = part.strip_prefix("zl_id=") {
+                if !id.is_empty() {
+                    return format!("zhilian:{}", id);
+                }
+            }
         }
     }
     url.split('?').next().unwrap_or(url).to_string()
+}
+
+/// 解析智联招聘列表页直投格式 URL：`<search_url>#zl_id=<id>`
+/// 返回 `(不含 fragment 的搜索页 URL, 解码后的 job_id)`
+pub fn parse_zhilian_url(url: &str) -> Option<(String, String)> {
+    let (base, frag) = url.split_once('#')?;
+    for part in frag.split('&') {
+        if let Some(raw_id) = part.strip_prefix("zl_id=") {
+            if !raw_id.is_empty() {
+                let decoded = urlencoding::decode(raw_id)
+                    .map(|c| c.into_owned())
+                    .unwrap_or_else(|_| raw_id.to_string());
+                return Some((base.to_string(), decoded));
+            }
+        }
+    }
+    None
 }
 
 /// 解析 51job 列表页直投格式 URL：`<search_url>#job51_id=<id>&page=<page>`
@@ -824,15 +850,24 @@ mod tests {
         let cfg = DeliverConfig {
             platform: "zhilian".to_string(),
             zhilian_cities: vec!["635".to_string()],
+            zhilian_et: "5".to_string(),
             zhilian_edu: "4".to_string(),
-            zhilian_workexp: "0000".to_string(),
+            zhilian_workexp: "0103".to_string(),
             ..Default::default()
         };
         assert_eq!(city_display_name("zhilian", &cfg, "635"), "南京");
         assert_eq!(
             build_search_url("zhilian", &cfg, "635", "Python"),
-            "https://www.zhaopin.com/sou/jl635/p1?kw=Python&el=4&we=0000"
+            "https://www.zhaopin.com/jobs/?jl=635&kw=Python&et=5&el=4&we=0103"
         );
+
+        let z1 = "https://www.zhaopin.com/jobs/?jl=635&kw=Python#zl_id=CC120384240J40859149316";
+        let z2 = "https://www.zhaopin.com/jobs/?jl=530&kw=AI#zl_id=CC120384240J40859149316";
+        assert_eq!(dedup_key(z1), "zhilian:CC120384240J40859149316");
+        assert_eq!(dedup_key(z1), dedup_key(z2));
+        let (base, jid) = parse_zhilian_url(z1).expect("should parse zhilian url");
+        assert_eq!(base, "https://www.zhaopin.com/jobs/?jl=635&kw=Python");
+        assert_eq!(jid, "CC120384240J40859149316");
     }
 
     #[test]

@@ -905,6 +905,17 @@
           <!-- 智联招聘专属筛选 -->
           <div id="zhilianFilters" class="view-hidden">
             <div class="field">
+              <div class="field-head"><span class="field-label">工作性质（et）</span></div>
+              <div class="chip-group">
+                <label class="chip"><input type="radio" name="zlEt" value="" onchange="updateUrlPreview()" /> 不限</label>
+                <label class="chip"><input type="radio" name="zlEt" value="4" onchange="updateUrlPreview()" /> 实习</label>
+                <label class="chip"><input type="radio" name="zlEt" value="5" onchange="updateUrlPreview()" /> 校园</label>
+                <label class="chip"><input type="radio" name="zlEt" value="2" onchange="updateUrlPreview()" /> 全职</label>
+                <label class="chip"><input type="radio" name="zlEt" value="1" onchange="updateUrlPreview()" /> 兼职/临时</label>
+              </div>
+            </div>
+
+            <div class="field">
               <div class="field-head"><span class="field-label">学历要求（el）</span></div>
               <div class="chip-group">
                 <label class="chip"><input type="radio" name="zlEdu" value="" onchange="updateUrlPreview()" /> 不限</label>
@@ -912,18 +923,23 @@
                 <label class="chip"><input type="radio" name="zlEdu" value="4" onchange="updateUrlPreview()" /> 本科</label>
                 <label class="chip"><input type="radio" name="zlEdu" value="3" onchange="updateUrlPreview()" /> 硕士</label>
                 <label class="chip"><input type="radio" name="zlEdu" value="1" onchange="updateUrlPreview()" /> 博士</label>
+                <label class="chip"><input type="radio" name="zlEdu" value="7" onchange="updateUrlPreview()" /> 高中</label>
+                <label class="chip"><input type="radio" name="zlEdu" value="12" onchange="updateUrlPreview()" /> 中专/中技</label>
+                <label class="chip"><input type="radio" name="zlEdu" value="10" onchange="updateUrlPreview()" /> MBA/EMBA</label>
+                <label class="chip"><input type="radio" name="zlEdu" value="9" onchange="updateUrlPreview()" /> 初中及以下</label>
               </div>
             </div>
 
             <div class="field">
               <div class="field-head"><span class="field-label">工作经验（we）</span></div>
               <div class="chip-group">
-                <label class="chip"><input type="radio" name="zlWorkexp" value="" onchange="updateUrlPreview()" /> 不限</label>
-                <label class="chip"><input type="radio" name="zlWorkexp" value="0000" onchange="updateUrlPreview()" /> 无需经验</label>
+                <label class="chip"><input type="radio" name="zlWorkexp" value="" onchange="updateUrlPreview()" /> 全部</label>
+                <label class="chip"><input type="radio" name="zlWorkexp" value="-1" onchange="updateUrlPreview()" /> 经验不限</label>
                 <label class="chip"><input type="radio" name="zlWorkexp" value="0001" onchange="updateUrlPreview()" /> 1年以下</label>
                 <label class="chip"><input type="radio" name="zlWorkexp" value="0103" onchange="updateUrlPreview()" /> 1-3年</label>
                 <label class="chip"><input type="radio" name="zlWorkexp" value="0305" onchange="updateUrlPreview()" /> 3-5年</label>
                 <label class="chip"><input type="radio" name="zlWorkexp" value="0510" onchange="updateUrlPreview()" /> 5-10年</label>
+                <label class="chip"><input type="radio" name="zlWorkexp" value="1099" onchange="updateUrlPreview()" /> 10年以上</label>
               </div>
             </div>
           </div>
@@ -987,19 +1003,19 @@
 
           <div id="job51ResumeNote" class="field view-hidden">
             <div class="task-strip" style="margin-bottom:0;">
-              前程无忧 51job 投递流程：申请职位 → 确认投递（直接使用平台默认简历，已申请岗位自动写入去重库并跳过）。
+              前程无忧 51job 投递流程：在搜索列表页直接点击卡片「投递」（自动跳过应届生/外部跳转平台与已申请岗位）。
             </div>
           </div>
 
           <div id="zhilianResumeNote" class="field view-hidden">
             <div class="task-strip" style="margin-bottom:0;">
-              智联招聘投递流程：申请职位 / 立即投递 → 确认投递（直接使用平台默认简历，已投递岗位自动跳过）。
+              智联招聘投递流程：分栏搜索页自动下滑采集，投递时点击左侧岗位卡片 → 右侧「立即投递」（不跳详情页，自动点「留在此页」）。
             </div>
           </div>
 
           <div id="nowcoderResumeNote" class="field view-hidden">
             <div class="task-strip" style="margin-bottom:0;">
-              牛客网投递流程：立即申请 → 确认投递（直接使用牛客默认在线/附件简历，已投递岗位自动跳过）。
+              牛客网投递流程：详情页点击「立即申请」→ 弹窗点击「投递简历」（使用牛客默认简历，已投递岗位自动跳过）。
             </div>
           </div>
 
@@ -1595,6 +1611,7 @@
       const sxsOfficialEl = document.querySelector('input[name="sxsOfficial"]:checked');
       const j51DegreeEl = document.querySelector('input[name="j51Degree"]:checked');
       const j51WorkyearEl = document.querySelector('input[name="j51Workyear"]:checked');
+      const zlEtEl = document.querySelector('input[name="zlEt"]:checked');
       const zlEduEl = document.querySelector('input[name="zlEdu"]:checked');
       const zlWorkexpEl = document.querySelector('input[name="zlWorkexp"]:checked');
       const ncRtEl = document.querySelector('input[name="ncRecruitType"]:checked');
@@ -1629,6 +1646,7 @@
         job51_workyear: j51WorkyearEl ? j51WorkyearEl.value : "",
         zhilian_cities: uniqueList(zhilianSelectedCities),
         zhilian_custom_cities: zhilianCustomCities,
+        zhilian_et: zlEtEl ? zlEtEl.value : "",
         zhilian_edu: zlEduEl ? zlEduEl.value : "",
         zhilian_workexp: zlWorkexpEl ? zlWorkexpEl.value : "",
         nowcoder_cities: uniqueList(nowcoderSelectedCities),
@@ -1703,6 +1721,8 @@
       if (j51D) j51D.checked = true;
       const j51W = document.querySelector(`input[name="j51Workyear"][value="${cfg.job51_workyear ?? ""}"]`);
       if (j51W) j51W.checked = true;
+      const zlEt = document.querySelector(`input[name="zlEt"][value="${cfg.zhilian_et ?? ""}"]`);
+      if (zlEt) zlEt.checked = true;
       const zlE = document.querySelector(`input[name="zlEdu"][value="${cfg.zhilian_edu ?? ""}"]`);
       if (zlE) zlE.checked = true;
       const zlW = document.querySelector(`input[name="zlWorkexp"][value="${cfg.zhilian_workexp ?? ""}"]`);
@@ -1759,13 +1779,12 @@
         url = "https://we.51job.com/pc/search?" + params.join("&");
       } else if (currentPlatform === "zhilian") {
         const jl = activeCities[0] || "489";
-        const params = [];
+        const params = ["jl=" + encodeURIComponent(jl)];
         if (firstKw) params.push("kw=" + encodeURIComponent(firstKw));
-        if (cfg.zhilian_edu) params.push("el=" + encodeURIComponent(cfg.zhilian_edu));
-        if (cfg.zhilian_workexp) params.push("we=" + encodeURIComponent(cfg.zhilian_workexp));
-        url = params.length
-          ? `https://www.zhaopin.com/sou/jl${encodeURIComponent(jl)}/p1?` + params.join("&")
-          : `https://www.zhaopin.com/sou/jl${encodeURIComponent(jl)}/p1`;
+        if (cfg.zhilian_et && cfg.zhilian_et !== "-1") params.push("et=" + encodeURIComponent(cfg.zhilian_et));
+        if (cfg.zhilian_edu && cfg.zhilian_edu !== "-1") params.push("el=" + encodeURIComponent(cfg.zhilian_edu));
+        if (cfg.zhilian_workexp && cfg.zhilian_workexp !== "-99") params.push("we=" + encodeURIComponent(cfg.zhilian_workexp));
+        url = "https://www.zhaopin.com/jobs/?" + params.join("&");
       } else if (currentPlatform === "nowcoder") {
         const rt = cfg.nowcoder_recruit_type || "2";
         const base = rt === "1"

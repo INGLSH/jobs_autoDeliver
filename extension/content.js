@@ -552,7 +552,7 @@
     const jobs = Array.from(jobMap.values()).slice(0, targetCount);
     return {
       ok: true,
-      ext_version: "0.2.8",
+      ext_version: "0.2.9",
       title: document.title,
       url: location.href,
       target: targetCount,
@@ -573,7 +573,7 @@
       : [];
     return {
       ok: true,
-      ext_version: "0.2.8",
+      ext_version: "0.2.9",
       switched,
       requested_page: pageNum,
       current_page: getJob51CurrentPage(),
@@ -611,59 +611,119 @@
     return false;
   }
 
+  function isJob51ExternalOrYjsText(text) {
+    return /应届生|yingjiesheng|需要到企业招聘平台单独申请|外部招聘平台|跳转.*平台|前往.*平台|跳转至/.test(
+      text || ""
+    );
+  }
+
+  function hasVisibleJob51Modal() {
+    const els = document.querySelectorAll(
+      ".el-dialog__body, .el-message-box__message, .successContent, .van-popup"
+    );
+    for (const el of els) {
+      if (isElementVisible(el) && (el.innerText || "").trim().length > 0) return true;
+    }
+    return false;
+  }
+
+  async function dismissJob51Modal(preferCancel = false) {
+    const cancelRe = /取消|暂不|不了|关闭|我知道了|知道了/;
+    const okRe = /确定|知道了|好的|关闭/;
+    const footerBtns = Array.from(
+      document.querySelectorAll(".el-dialog__footer button, .el-message-box__btns button, .el-dialog button")
+    ).filter((b) => isElementVisible(b));
+
+    if (preferCancel) {
+      const cancelBtn = footerBtns.find((b) => cancelRe.test((b.innerText || "").trim()));
+      if (cancelBtn) {
+        cancelBtn.click();
+        await sleep(180);
+        return;
+      }
+    }
+
+    const closeBtn = document.querySelector(
+      "button.el-dialog__headerbtn, .van-popup__close-icon, button[aria-label='Close'], i.el-dialog__close"
+    );
+    if (preferCancel && closeBtn && isElementVisible(closeBtn)) {
+      if (closeBtn.tagName === "I" && closeBtn.parentElement) {
+        closeBtn.parentElement.click();
+      } else {
+        closeBtn.click();
+      }
+      await sleep(180);
+      return;
+    }
+
+    const okBtn = footerBtns.find((b) => okRe.test((b.innerText || "").trim()));
+    if (!preferCancel && okBtn) {
+      okBtn.click();
+      await sleep(180);
+      return;
+    }
+
+    if (closeBtn && isElementVisible(closeBtn)) {
+      if (closeBtn.tagName === "I" && closeBtn.parentElement) {
+        closeBtn.parentElement.click();
+      } else {
+        closeBtn.click();
+      }
+      await sleep(180);
+      return;
+    }
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await sleep(150);
+  }
+
   async function closeJob51Dialogs() {
     let outcome = "";
 
-    // 1. 如有简历选择 / 确认投递弹窗，先点击确认按钮
-    const confirmBtns = document.querySelectorAll(".el-dialog__footer button, .el-message-box__btns button, .el-dialog button");
+    // 1. 优先检测“应届生 / 企业外部招聘平台跳转”提示：绝不点击确认跳转，直接取消/关闭并跳过该岗位
+    const bodies = document.querySelectorAll(
+      ".el-dialog__body, .el-dialog, .successContent, .el-message-box__message, .van-popup"
+    );
+    for (const b of bodies) {
+      if (!isElementVisible(b)) continue;
+      const t = (b.innerText || "").trim();
+      if (t.length > 0 && t.length < 600 && isJob51ExternalOrYjsText(t)) {
+        await dismissJob51Modal(true);
+        return "external_only";
+      }
+    }
+
+    // 2. 如有简历选择 / 确认投递弹窗，先点击确认按钮
+    const confirmBtns = document.querySelectorAll(
+      ".el-dialog__footer button, .el-message-box__btns button, .el-dialog button"
+    );
     for (const b of confirmBtns) {
       if (!isElementVisible(b)) continue;
       const t = (b.innerText || "").replace(/\s+/g, " ").trim();
       if (t === "确认投递" || t === "立即投递" || t === "确认申请") {
         b.click();
-        await sleep(900);
+        await sleep(500);
         break;
       }
     }
 
-    // 2. 检测“需要到企业招聘平台单独申请”或“投递成功 / 下载App”弹窗并关闭
-    const bodies = document.querySelectorAll(".el-dialog__body, .successContent, .el-message-box__message");
+    // 3. 检测“投递成功 / 下载App”等结果弹窗并快速关闭
     let shouldClose = false;
     for (const b of bodies) {
       if (!isElementVisible(b)) continue;
       const t = (b.innerText || "").trim();
-      if (t.includes("需要到企业招聘平台单独申请")) {
-        outcome = "external_only";
-        shouldClose = true;
-      } else if (t.includes("投递成功") || t.includes("申请成功") || t.includes("快来扫码下载")) {
+      if (t.length > 0 && t.length < 600 && isJob51ExternalOrYjsText(t)) {
+        await dismissJob51Modal(true);
+        return "external_only";
+      }
+      if (t.includes("投递成功") || t.includes("申请成功") || t.includes("快来扫码下载")) {
         if (!outcome) outcome = "applied";
         shouldClose = true;
       }
     }
 
     if (shouldClose) {
-      const okBtn = Array.from(
-        document.querySelectorAll(".el-dialog__footer button, .el-message-box__btns button")
-      ).find((b) => isElementVisible(b) && /确定|知道了|好的|关闭/.test((b.innerText || "").trim()));
-      if (okBtn) {
-        okBtn.click();
-        await sleep(300);
-      } else {
-        const closeBtn = document.querySelector(
-          "button.el-dialog__headerbtn, .van-popup__close-icon, button[aria-label='Close'], i.el-dialog__close"
-        );
-        if (closeBtn && isElementVisible(closeBtn)) {
-          if (closeBtn.tagName === "I" && closeBtn.parentElement) {
-            closeBtn.parentElement.click();
-          } else {
-            closeBtn.click();
-          }
-          await sleep(300);
-        } else {
-          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-          await sleep(250);
-        }
-      }
+      await dismissJob51Modal(false);
     }
 
     return outcome;
@@ -761,18 +821,25 @@
       };
     }
 
-    found.card.scrollIntoView({ behavior: "smooth", block: "center" });
-    await sleep(250);
+    found.card.scrollIntoView({ behavior: "instant", block: "center" });
+    await sleep(60);
     found.applyBtn.click();
 
-    // 点击后快速轮询日投递上限提示与登录/验证拦截
-    for (let i = 0; i < 6; i++) {
-      await sleep(250);
+    // 点击后按 120ms 间隔短轮询（最多 900ms），一旦出现按钮状态变化、弹窗或上限提示立即提前退出，避免无谓空等
+    for (let i = 0; i < 8; i++) {
+      await sleep(120);
       if (detectJob51DailyLimit()) {
         return { ok: true, status: "daily_limit", message: "检测到 51job 今日投递已达上限" };
       }
       if (detectJob51VerifyOrLogin()) {
         return { ok: true, status: "need_verify", message: "点击投递后弹出 51job 登录或验证" };
+      }
+      if (hasVisibleJob51Modal()) {
+        break;
+      }
+      const curTxt = (found.applyBtn.innerText || "").replace(/\s+/g, " ").trim();
+      if (/已申请|已投递/.test(curTxt)) {
+        break;
       }
     }
 
@@ -786,7 +853,12 @@
 
     const afterText = (found.applyBtn.innerText || "").replace(/\s+/g, " ").trim();
     if (dialogOutcome === "external_only") {
-      return { ok: true, status: "external_only", btn_text: afterText };
+      return {
+        ok: true,
+        status: "external_only",
+        btn_text: afterText,
+        message: "检测到应届生/外部平台跳转提示，已立即跳过"
+      };
     }
     return {
       ok: true,
@@ -796,44 +868,99 @@
   }
 
   /**
-   * 智联招聘岗位卡片扫描与分页采集（参考 ZhiLian.java 选择器）
+   * 智联招聘新版分栏搜索页（www.zhaopin.com/jobs/）岗位采集与右侧面板直投：
+   * - 左侧卡片：div.job-card（激活态 div.job-card.job-card--active）
+   * - 公司名：a.job-card__company-name / .job-card__company-name（同时通过 background MAIN world 同步完整 Vue job 字段）
+   * - 薪资：span.job-card__salary
+   * - 自动下滑 window.scrollTo + dispatchEvent('scroll') 加载更多卡片
+   * - 右侧直投按钮：button.job-detail-summary__apply（“立即投递”）
    */
+  async function requestZhilianAnnotate() {
+    try {
+      await chrome.runtime.sendMessage({ internal: "annotate_zhilian" });
+    } catch {
+      // 忽略通信失败，继续走纯 DOM 解析兜底
+    }
+  }
+
+  function extractZhilianCardInfo(card) {
+    const ds = card.dataset || {};
+
+    const titleClamp = card.querySelector(".vue-clamp__text, .job-card__title-main, .job-card__title-clamp");
+    const domTitle = (
+      (titleClamp && (titleClamp.getAttribute("aria-label") || titleClamp.textContent)) ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+    const title = (ds.zlTitle || domTitle || "").replace(/\s+/g, " ").trim();
+
+    const companyEl = card.querySelector(
+      "a.job-card__company-name, .job-card__company-name, div.companyinfo__name, a.companyinfo__name"
+    );
+    const domCompany = (
+      (companyEl && (companyEl.getAttribute("title") || companyEl.innerText)) ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+    const company = (ds.zlCompany || domCompany || "").replace(/\s+/g, " ").trim();
+
+    const salaryEl = card.querySelector(".job-card__salary, p.jobinfo__salary, [class*='salary']");
+    const domSalary = salaryEl ? (salaryEl.innerText || "").replace(/\s+/g, " ").trim() : "";
+    const salary = (ds.zlSalary || domSalary || "").replace(/\s+/g, " ").trim();
+
+    const locEl = card.querySelector(".job-card__location span, .job-card__location, div.jobinfo__other-info-item");
+    const domArea = (
+      (locEl && (locEl.getAttribute("title") || locEl.innerText)) ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+    const area = (ds.zlArea || domArea || "").replace(/\s+/g, " ").trim().slice(0, 40);
+
+    let zlId = (ds.zlId || "").trim();
+    if (!zlId) {
+      const compHref = companyEl && companyEl.getAttribute ? companyEl.getAttribute("href") || "" : "";
+      const czMatch = compHref.match(/companydetail\/([A-Za-z0-9]+)\.htm/);
+      const czKey = czMatch ? czMatch[1] : company.slice(0, 16);
+      zlId = `zlcard_${czKey}_${title}_${salary}`.replace(/\s+/g, "").slice(0, 80);
+    }
+
+    return { card, zlId, title, company, salary, area };
+  }
+
   function scanZhilianJobsIntoMap(jobMap) {
-    const cards = document.querySelectorAll("div.joblist-box__item");
-    if (cards.length > 0) {
-      for (const card of cards) {
-        const linkEl = card.querySelector("a.jobinfo__name, a[href*='jobdetail/']");
-        if (!linkEl) continue;
-        const rawHref = linkEl.getAttribute("href");
-        if (!rawHref || rawHref.startsWith("javascript:")) continue;
-        let fullUrl;
-        try {
-          fullUrl = new URL(rawHref, location.origin).href;
-        } catch {
-          continue;
-        }
-        const dedupKey = fullUrl.split("?")[0];
+    const newCards = document.querySelectorAll("div.job-card");
+    if (newCards.length > 0) {
+      const baseSearchUrl = location.href.split("#")[0];
+      for (const card of newCards) {
+        const info = extractZhilianCardInfo(card);
+        if (!info.title && !info.company) continue;
+        const finalTitle = info.title || "(未命名岗位)";
+        const dedupKey = `zhilian:${info.zlId}`;
         if (jobMap.has(dedupKey)) continue;
 
-        const companyEl = card.querySelector("div.companyinfo__name, a.companyinfo__name");
-        const salaryEl = card.querySelector("p.jobinfo__salary, [class*='salary']");
-        const areaEl = card.querySelector("div.jobinfo__other-info-item");
-
+        const storedUrl = `${baseSearchUrl}#zl_id=${encodeURIComponent(info.zlId)}`;
         jobMap.set(dedupKey, {
-          url: fullUrl,
-          title: (linkEl.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
-          company: companyEl ? (companyEl.innerText || "").replace(/\s+/g, " ").trim() : "",
-          salary: salaryEl ? (salaryEl.innerText || "").replace(/\s+/g, " ").trim() : "",
-          area: areaEl ? (areaEl.innerText || "").replace(/\s+/g, " ").trim() : ""
+          url: storedUrl,
+          job_id: info.zlId,
+          title: finalTitle,
+          company: info.company,
+          salary: info.salary,
+          area: info.area
         });
       }
       return;
     }
 
-    const links = document.querySelectorAll("a[href*='jobdetail/']");
-    for (const a of links) {
-      const rawHref = a.getAttribute("href");
-      if (!rawHref) continue;
+    // 兼容旧版智联列表页（div.joblist-box__item）
+    const legacyCards = document.querySelectorAll("div.joblist-box__item");
+    for (const card of legacyCards) {
+      const linkEl = card.querySelector("a.jobinfo__name, a[href*='jobdetail/']");
+      if (!linkEl) continue;
+      const rawHref = linkEl.getAttribute("href");
+      if (!rawHref || rawHref.startsWith("javascript:")) continue;
       let fullUrl;
       try {
         fullUrl = new URL(rawHref, location.origin).href;
@@ -842,54 +969,71 @@
       }
       const dedupKey = fullUrl.split("?")[0];
       if (jobMap.has(dedupKey)) continue;
+
+      const companyEl = card.querySelector(
+        "div.companyinfo__name, a.companyinfo__name, .job-card__company-name"
+      );
+      const salaryEl = card.querySelector("p.jobinfo__salary, .job-card__salary, [class*='salary']");
+      const areaEl = card.querySelector("div.jobinfo__other-info-item");
+
       jobMap.set(dedupKey, {
         url: fullUrl,
-        title: (a.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
-        company: "",
-        salary: "",
-        area: ""
+        title: (linkEl.innerText || "").replace(/\s+/g, " ").trim() || "(未命名岗位)",
+        company: companyEl ? (companyEl.innerText || "").replace(/\s+/g, " ").trim() : "",
+        salary: salaryEl ? (salaryEl.innerText || "").replace(/\s+/g, " ").trim() : "",
+        area: areaEl ? (areaEl.innerText || "").replace(/\s+/g, " ").trim() : ""
       });
     }
   }
 
-  async function handleCollectZhilianJobs(targetCount = 30, waitMs = 1800) {
+  async function handleCollectZhilianJobs(targetCount = 30, waitMs = 1500) {
     const jobMap = new Map();
-    let stagnantPages = 0;
-    const maxPages = Math.max(Math.ceil(targetCount / 20) + 4, 12);
+    let stagnantRounds = 0;
+    const maxRounds = Math.max(Math.ceil(targetCount / 15) + 6, 15);
 
-    for (let pageIdx = 0; pageIdx < maxPages && jobMap.size < targetCount; pageIdx++) {
+    for (let round = 0; round < maxRounds && jobMap.size < targetCount; round++) {
+      await requestZhilianAnnotate();
       const beforeCount = jobMap.size;
-      window.scrollTo({ top: document.body.scrollHeight * 0.6, behavior: "smooth" });
-      await sleep(500);
+      const beforeDomCards = document.querySelectorAll("div.job-card").length;
       scanZhilianJobsIntoMap(jobMap);
 
       if (jobMap.size >= targetCount) break;
-      if (jobMap.size <= beforeCount && pageIdx > 0) {
-        stagnantPages += 1;
-        if (stagnantPages >= 2) break;
-      } else {
-        stagnantPages = 0;
+
+      // 自动下滑触发智联无限滚动加载下一批 20 条岗位
+      const cardsNow = document.querySelectorAll("div.job-card");
+      if (cardsNow.length > 0) {
+        const lastCard = cardsNow[cardsNow.length - 1];
+        lastCard.scrollIntoView({ behavior: "instant", block: "end" });
+      }
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      window.dispatchEvent(new Event("scroll"));
+
+      // 轮询等待新卡片加载出来（最多等待 waitMs + 1000ms）
+      const deadline = Date.now() + Math.max(waitMs, 1800);
+      await sleep(350);
+      while (Date.now() < deadline) {
+        if (document.querySelectorAll("div.job-card").length > beforeDomCards) {
+          await sleep(250);
+          break;
+        }
+        await sleep(200);
       }
 
-      // 查找智联下一页按钮（排除 disable 状态）
-      const btns = Array.from(document.querySelectorAll("a.soupager__btn, button.soupager__btn"));
-      const nextBtn = btns.find(
-        (b) =>
-          (b.innerText || "").includes("下一页") &&
-          !b.className.includes("disable") &&
-          !b.hasAttribute("disabled")
-      );
-      if (!nextBtn) break;
+      await requestZhilianAnnotate();
+      scanZhilianJobsIntoMap(jobMap);
 
-      nextBtn.scrollIntoView({ behavior: "smooth", block: "center" });
-      nextBtn.click();
-      await sleep(waitMs);
+      if (jobMap.size <= beforeCount) {
+        stagnantRounds += 1;
+        if (stagnantRounds >= 3) break;
+      } else {
+        stagnantRounds = 0;
+      }
     }
 
     const jobs = Array.from(jobMap.values()).slice(0, targetCount);
     return {
       ok: true,
-      ext_version: "0.2.5",
+      ext_version: "0.2.9",
       title: document.title,
       url: location.href,
       target: targetCount,
@@ -897,6 +1041,190 @@
       reached_bottom: jobs.length < targetCount,
       jobs
     };
+  }
+
+  function detectZhilianVerifyOrLogin() {
+    const title = document.title || "";
+    if (/验证|安全检查|登录/.test(title)) return true;
+    const modals = document.querySelectorAll(".zp-passport-widget, [class*='login-modal'], [class*='verify']");
+    for (const m of modals) {
+      if (!isElementVisible(m)) continue;
+      const t = (m.innerText || "").trim();
+      if (t.length > 0 && t.length < 400 && /验证码登录|密码登录|扫码登录|安全验证|滑动验证/.test(t)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function detectZhilianDailyLimit() {
+    const bodyText = document.body ? document.body.innerText || "" : "";
+    return /今日投递.*上限|投递次数已达上限|明天再来|达到.*投递上限/.test(bodyText);
+  }
+
+  async function findZhilianCardOnPage(targetId, targetTitle, targetCompany) {
+    await requestZhilianAnnotate();
+    const cards = Array.from(document.querySelectorAll("div.job-card")).map(extractZhilianCardInfo);
+
+    if (targetId) {
+      const exact = cards.find((c) => c.zlId === targetId);
+      if (exact) return exact;
+    }
+
+    const normTitle = (targetTitle || "").replace(/\s+/g, " ").trim();
+    const normComp = (targetCompany || "").replace(/\s+/g, " ").trim();
+    if (normTitle) {
+      const both = cards.find((c) => c.title === normTitle && (!normComp || c.company === normComp));
+      if (both) return both;
+      const titleOnly = cards.find((c) => c.title === normTitle);
+      if (titleOnly) return titleOnly;
+    }
+    if (normComp) {
+      const compOnly = cards.find((c) => c.company === normComp);
+      if (compOnly) return compOnly;
+    }
+    return null;
+  }
+
+  /**
+   * 智联招聘分栏搜索页直投（不跳转详情页）：
+   * 1. 在左侧列表定位目标 div.job-card（如不在首屏则自动下滑加载）
+   * 2. 点击卡片激活 div.job-card--active，等待右侧详情面板同步更新
+   * 3. 直接点击右侧 `<button class="a-button job-detail-summary__apply a--bordered a--filled">立即投递</button>`
+   * 4. 若弹出「留在此页 / 继续沟通」引导框，自动点击「留在此页」留在搜索页继续下一条
+   */
+  async function handleApplyZhilianCard(req) {
+    const targetId = String(req.job_id || "").trim();
+    const targetTitle = String(req.title || "").trim();
+    const targetCompany = String(req.company || "").trim();
+
+    if (detectZhilianVerifyOrLogin()) {
+      return { ok: true, status: "need_verify", message: "检测到智联登录或安全验证" };
+    }
+
+    const waitDeadline = Date.now() + 5000;
+    while (Date.now() < waitDeadline && document.querySelectorAll("div.job-card").length === 0) {
+      if (detectZhilianVerifyOrLogin()) {
+        return { ok: true, status: "need_verify", message: "检测到智联登录或安全验证" };
+      }
+      await sleep(250);
+    }
+
+    // 先关闭可能残留的「留在此页」引导弹窗
+    const stayBtnInit = Array.from(
+      document.querySelectorAll(".deliver-greeting-modal__footer button, .deliver-greeting-modal button, button")
+    ).find((b) => isElementVisible(b) && (b.innerText || "").trim() === "留在此页");
+    if (stayBtnInit) {
+      stayBtnInit.click();
+      await sleep(150);
+    }
+
+    let found = await findZhilianCardOnPage(targetId, targetTitle, targetCompany);
+
+    // 若目标卡片在更下方，自动下滑加载最多 8 批
+    for (let step = 0; step < 8 && !found; step++) {
+      const beforeCount = document.querySelectorAll("div.job-card").length;
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      window.dispatchEvent(new Event("scroll"));
+      const dl = Date.now() + 1800;
+      await sleep(300);
+      while (Date.now() < dl && document.querySelectorAll("div.job-card").length <= beforeCount) {
+        await sleep(200);
+      }
+      found = await findZhilianCardOnPage(targetId, targetTitle, targetCompany);
+      if (document.querySelectorAll("div.job-card").length <= beforeCount) break;
+    }
+
+    if (!found) {
+      return {
+        ok: true,
+        status: "not_found",
+        message: `未在智联搜索列表中找到岗位「${targetTitle || targetId}」`
+      };
+    }
+
+    // 点击左侧卡片激活（使其成为 job-card--active 并刷新右侧详情面板）
+    found.card.scrollIntoView({ behavior: "instant", block: "center" });
+    await sleep(60);
+    found.card.click();
+
+    // 等待右侧详情标题与投递按钮同步刷新（最多 2s，提前退出）
+    const syncDeadline = Date.now() + 2000;
+    await sleep(180);
+    while (Date.now() < syncDeadline) {
+      const detailTitle = document.querySelector(".job-detail-summary__title-text");
+      const detailText = detailTitle ? (detailTitle.innerText || "").replace(/\s+/g, " ").trim() : "";
+      const applyBtn = document.querySelector(
+        "button.job-detail-summary__apply, button.a-button.job-detail-summary__apply"
+      );
+      if (
+        applyBtn &&
+        isElementVisible(applyBtn) &&
+        (!found.title || !detailText || detailText.includes(found.title.slice(0, 6)))
+      ) {
+        break;
+      }
+      await sleep(120);
+    }
+
+    const applyBtn = document.querySelector(
+      "button.job-detail-summary__apply, button.a-button.job-detail-summary__apply"
+    );
+    if (!applyBtn || !isElementVisible(applyBtn)) {
+      return {
+        ok: true,
+        status: "not_found",
+        message: `已点击卡片「${found.title}」，但未找到右侧「立即投递」按钮`
+      };
+    }
+
+    const btnText = (applyBtn.innerText || "").replace(/\s+/g, " ").trim();
+    if (/已投递|已申请/.test(btnText) || applyBtn.disabled || applyBtn.className.includes("disabled")) {
+      return { ok: true, status: "already_applied", btn_text: btnText };
+    }
+
+    applyBtn.click();
+
+    // 短轮询结果（最多 1.2s，出现弹窗/状态变化/上限立即退出）
+    for (let i = 0; i < 10; i++) {
+      await sleep(120);
+      if (detectZhilianDailyLimit()) {
+        return { ok: true, status: "daily_limit", message: "检测到智联招聘今日投递已达上限" };
+      }
+      if (detectZhilianVerifyOrLogin()) {
+        return { ok: true, status: "need_verify", message: "点击立即投递后弹出智联登录或验证" };
+      }
+
+      // 若出现“确认投递 / 确定”简历确认弹框则确认
+      const confirmBtn = Array.from(document.querySelectorAll("button")).find(
+        (b) =>
+          isElementVisible(b) &&
+          /^(确认投递|立即投递|确定)$/.test((b.innerText || "").trim()) &&
+          b !== applyBtn
+      );
+      if (confirmBtn) {
+        confirmBtn.click();
+        await sleep(300);
+      }
+
+      // 若出现投递后的“留在此页 / 继续沟通”弹窗，点“留在此页”继续在当前分栏页投递
+      const stayBtn = Array.from(
+        document.querySelectorAll(".deliver-greeting-modal__footer button, .deliver-greeting-modal button, button")
+      ).find((b) => isElementVisible(b) && (b.innerText || "").trim() === "留在此页");
+      if (stayBtn) {
+        stayBtn.click();
+        await sleep(150);
+        break;
+      }
+
+      const curTxt = (applyBtn.innerText || "").replace(/\s+/g, " ").trim();
+      if (/已投递|已申请/.test(curTxt)) {
+        break;
+      }
+    }
+
+    const afterText = (applyBtn.innerText || "").replace(/\s+/g, " ").trim();
+    return { ok: true, status: "applied", btn_text: afterText };
   }
 
   /**
@@ -1627,6 +1955,14 @@
 
   // 注册消息监听器：支持同步指令与异步指令（collect_jobs）
   chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
+    // 异步指令：智联招聘分栏搜索页单卡片直投（左侧点卡片 + 右侧点立即投递）
+    if (req.cmd === "apply_zhilian_card") {
+      handleApplyZhilianCard(req)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: `智联投递失败: ${err?.message || err}` }));
+      return true;
+    }
+
     // 异步指令：51job 切换页码并解析当前页（供终端调试脚本直接测试）
     if (req.cmd === "job51_page") {
       handleJob51Page(req.page || 1, req.wait_ms || 1800)
