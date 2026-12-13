@@ -688,6 +688,7 @@
               <button id="platBoss" type="button" class="nav-tab active" onclick="switchPlatform('boss')">BOSS直聘</button>
               <button id="platLiepin" type="button" class="nav-tab" onclick="switchPlatform('liepin')">猎聘</button>
               <button id="platSxs" type="button" class="nav-tab" onclick="switchPlatform('shixiseng')">实习僧</button>
+              <button id="platJob51" type="button" class="nav-tab" onclick="switchPlatform('job51')">51job</button>
             </div>
           </div>
 
@@ -872,6 +873,32 @@
             </div>
           </div>
 
+          <!-- 前程无忧 51job 专属筛选 -->
+          <div id="job51Filters" class="view-hidden">
+            <div class="field">
+              <div class="field-head"><span class="field-label">学历要求（degreefrom）</span></div>
+              <div class="chip-group">
+                <label class="chip"><input type="radio" name="j51Degree" value="" onchange="updateUrlPreview()" /> 不限</label>
+                <label class="chip"><input type="radio" name="j51Degree" value="03" onchange="updateUrlPreview()" /> 大专</label>
+                <label class="chip"><input type="radio" name="j51Degree" value="04" onchange="updateUrlPreview()" /> 本科</label>
+                <label class="chip"><input type="radio" name="j51Degree" value="05" onchange="updateUrlPreview()" /> 硕士</label>
+                <label class="chip"><input type="radio" name="j51Degree" value="06" onchange="updateUrlPreview()" /> 博士</label>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-head"><span class="field-label">工作年限（workyear）</span></div>
+              <div class="chip-group">
+                <label class="chip"><input type="radio" name="j51Workyear" value="" onchange="updateUrlPreview()" /> 不限</label>
+                <label class="chip"><input type="radio" name="j51Workyear" value="01" onchange="updateUrlPreview()" /> 无需经验</label>
+                <label class="chip"><input type="radio" name="j51Workyear" value="02" onchange="updateUrlPreview()" /> 1年以下</label>
+                <label class="chip"><input type="radio" name="j51Workyear" value="03" onchange="updateUrlPreview()" /> 1-3年</label>
+                <label class="chip"><input type="radio" name="j51Workyear" value="04" onchange="updateUrlPreview()" /> 3-5年</label>
+                <label class="chip"><input type="radio" name="j51Workyear" value="05" onchange="updateUrlPreview()" /> 5-10年</label>
+              </div>
+            </div>
+          </div>
+
           <div class="field">
             <div class="field-head"><span class="field-label">搜索 URL 预览</span></div>
             <div id="urlPreview" class="url-box"></div>
@@ -914,6 +941,12 @@
           <div id="sxsResumeNote" class="field view-hidden">
             <div class="task-strip" style="margin-bottom:0;">
               实习僧投递流程：投个简历 → 确认投递（直接使用平台默认在线/附件简历，无需选择本地图片）。
+            </div>
+          </div>
+
+          <div id="job51ResumeNote" class="field view-hidden">
+            <div class="task-strip" style="margin-bottom:0;">
+              前程无忧 51job 投递流程：申请职位 → 确认投递（直接使用平台默认简历，已申请岗位自动写入去重库并跳过）。
             </div>
           </div>
 
@@ -1054,13 +1087,39 @@
       "西安", "合肥", "长沙", "重庆", "天津", "无锡", "宁波", "厦门", "济南", "青岛", "郑州"
     ].map(name => ({ name, code: name }));
 
+    const BUILTIN_JOB51_CITIES = [
+      { name: "全国", code: "000000" },
+      { name: "南京", code: "070200" },
+      { name: "上海", code: "020000" },
+      { name: "北京", code: "010000" },
+      { name: "杭州", code: "080200" },
+      { name: "苏州", code: "070300" },
+      { name: "深圳", code: "040000" },
+      { name: "广州", code: "030200" },
+      { name: "成都", code: "090200" },
+      { name: "武汉", code: "180200" },
+      { name: "西安", code: "200200" },
+      { name: "合肥", code: "150200" },
+      { name: "长沙", code: "190200" },
+      { name: "重庆", code: "060000" },
+      { name: "天津", code: "050000" },
+      { name: "无锡", code: "070400" },
+      { name: "宁波", code: "080300" },
+      { name: "厦门", code: "110300" },
+      { name: "济南", code: "120200" },
+      { name: "青岛", code: "120300" },
+      { name: "郑州", code: "170200" }
+    ];
+
     let currentPlatform = "boss";
     let bossSelectedCities = ["101190100"];
     let liepinSelectedCities = ["060020"];
     let sxsSelectedCities = ["南京"];
+    let job51SelectedCities = ["070200"];
     let bossCustomCities = [];
     let liepinCustomCities = [];
     let sxsCustomCities = [];
+    let job51CustomCities = [];
     let cachedExtDir = "";
     let lastLogCount = 0;
     let isCurrentlyPaused = false;
@@ -1071,12 +1130,14 @@
     function activeBuiltinCities() {
       if (currentPlatform === "liepin") return BUILTIN_LIEPIN_CITIES;
       if (currentPlatform === "shixiseng") return BUILTIN_SXS_CITIES;
+      if (currentPlatform === "job51") return BUILTIN_JOB51_CITIES;
       return BUILTIN_BOSS_CITIES;
     }
 
     function activeCustomCities() {
       if (currentPlatform === "liepin") return liepinCustomCities;
       if (currentPlatform === "shixiseng") return sxsCustomCities;
+      if (currentPlatform === "job51") return job51CustomCities;
       return bossCustomCities;
     }
 
@@ -1086,13 +1147,14 @@
       );
       if (currentPlatform === "liepin") liepinSelectedCities = checked;
       else if (currentPlatform === "shixiseng") sxsSelectedCities = checked;
+      else if (currentPlatform === "job51") job51SelectedCities = checked;
       else bossSelectedCities = checked;
     }
 
     function switchPlatform(platform) {
       if (platform === currentPlatform) return;
       syncSelectedCitiesFromDom();
-      currentPlatform = (platform === "liepin" || platform === "shixiseng") ? platform : "boss";
+      currentPlatform = ["boss", "liepin", "shixiseng", "job51"].includes(platform) ? platform : "boss";
       applyPlatformView();
       pollStatus();
       if (!document.getElementById("viewPending").classList.contains("view-hidden")) {
@@ -1104,23 +1166,35 @@
       const isBoss = currentPlatform === "boss";
       const isLiepin = currentPlatform === "liepin";
       const isSxs = currentPlatform === "shixiseng";
+      const isJob51 = currentPlatform === "job51";
       document.getElementById("platBoss").classList.toggle("active", isBoss);
       document.getElementById("platLiepin").classList.toggle("active", isLiepin);
       document.getElementById("platSxs").classList.toggle("active", isSxs);
+      document.getElementById("platJob51").classList.toggle("active", isJob51);
       document.getElementById("bossFilters").classList.toggle("view-hidden", !isBoss);
       document.getElementById("liepinFilters").classList.toggle("view-hidden", !isLiepin);
       document.getElementById("sxsFilters").classList.toggle("view-hidden", !isSxs);
+      document.getElementById("job51Filters").classList.toggle("view-hidden", !isJob51);
       document.getElementById("bossResumeFields").classList.toggle("view-hidden", !isBoss);
       document.getElementById("liepinResumeNote").classList.toggle("view-hidden", !isLiepin);
       document.getElementById("sxsResumeNote").classList.toggle("view-hidden", !isSxs);
+      document.getElementById("job51ResumeNote").classList.toggle("view-hidden", !isJob51);
 
       document.getElementById("newCityCode").placeholder = isSxs
         ? "实习僧直接填城市名（留空同左）"
         : isLiepin
           ? "猎聘城市代码（如 060020）"
-          : "BOSS城市代码（如 101191100）";
+          : isJob51
+            ? "51job城市代码（如 070200）"
+            : "BOSS城市代码（如 101191100）";
 
-      const selected = isLiepin ? liepinSelectedCities : isSxs ? sxsSelectedCities : bossSelectedCities;
+      const selected = isLiepin
+        ? liepinSelectedCities
+        : isSxs
+          ? sxsSelectedCities
+          : isJob51
+            ? job51SelectedCities
+            : bossSelectedCities;
       renderCityChips(selected);
     }
 
@@ -1345,7 +1419,9 @@
         ? liepinSelectedCities
         : currentPlatform === "shixiseng"
           ? sxsSelectedCities
-          : bossSelectedCities;
+          : currentPlatform === "job51"
+            ? job51SelectedCities
+            : bossSelectedCities;
       sel.push(code);
       nameEl.value = "";
       codeEl.value = "";
@@ -1365,6 +1441,10 @@
         sxsCustomCities = sxsCustomCities.filter(c => c.code !== code);
         sxsSelectedCities = sxsSelectedCities.filter(v => v !== code);
         renderCityChips(sxsSelectedCities);
+      } else if (currentPlatform === "job51") {
+        job51CustomCities = job51CustomCities.filter(c => c.code !== code);
+        job51SelectedCities = job51SelectedCities.filter(v => v !== code);
+        renderCityChips(job51SelectedCities);
       } else {
         bossCustomCities = bossCustomCities.filter(c => c.code !== code);
         bossSelectedCities = bossSelectedCities.filter(v => v !== code);
@@ -1396,6 +1476,8 @@
       const sxsDaysEl = document.querySelector('input[name="sxsDays"]:checked');
       const sxsMonthsEl = document.querySelector('input[name="sxsMonths"]:checked');
       const sxsOfficialEl = document.querySelector('input[name="sxsOfficial"]:checked');
+      const j51DegreeEl = document.querySelector('input[name="j51Degree"]:checked');
+      const j51WorkyearEl = document.querySelector('input[name="j51Workyear"]:checked');
 
       return {
         platform: currentPlatform,
@@ -1421,6 +1503,10 @@
         sxs_days: sxsDaysEl ? sxsDaysEl.value : "",
         sxs_months: sxsMonthsEl ? sxsMonthsEl.value : "",
         sxs_official: sxsOfficialEl ? sxsOfficialEl.value : "",
+        job51_cities: uniqueList(job51SelectedCities),
+        job51_custom_cities: job51CustomCities,
+        job51_degree: j51DegreeEl ? j51DegreeEl.value : "",
+        job51_workyear: j51WorkyearEl ? j51WorkyearEl.value : "",
         interval_secs: parseInt(document.getElementById("intervalSecs").value, 10) || 2,
         daily_limit: (() => {
           const v = parseInt(document.getElementById("dailyLimit").value, 10);
@@ -1431,13 +1517,15 @@
     }
 
     function applyConfigToForm(cfg) {
-      currentPlatform = (cfg.platform === "liepin" || cfg.platform === "shixiseng") ? cfg.platform : "boss";
+      currentPlatform = ["boss", "liepin", "shixiseng", "job51"].includes(cfg.platform) ? cfg.platform : "boss";
       bossCustomCities = Array.isArray(cfg.custom_cities) ? cfg.custom_cities : [];
       liepinCustomCities = Array.isArray(cfg.liepin_custom_cities) ? cfg.liepin_custom_cities : [];
       sxsCustomCities = Array.isArray(cfg.sxs_custom_cities) ? cfg.sxs_custom_cities : [];
+      job51CustomCities = Array.isArray(cfg.job51_custom_cities) ? cfg.job51_custom_cities : [];
       bossSelectedCities = uniqueList(cfg.cities || []);
       liepinSelectedCities = uniqueList(cfg.liepin_cities || ["060020"]);
       sxsSelectedCities = uniqueList(cfg.sxs_cities || ["南京"]);
+      job51SelectedCities = uniqueList(cfg.job51_cities || ["070200"]);
 
       document.getElementById("keywords").value = cfg.keywords || "";
       document.getElementById("perKeywordCount").value = cfg.per_keyword_count || 30;
@@ -1480,6 +1568,10 @@
       if (sxsM) sxsM.checked = true;
       const sxsOff = document.querySelector(`input[name="sxsOfficial"][value="${cfg.sxs_official ?? ""}"]`);
       if (sxsOff) sxsOff.checked = true;
+      const j51D = document.querySelector(`input[name="j51Degree"][value="${cfg.job51_degree ?? ""}"]`);
+      if (j51D) j51D.checked = true;
+      const j51W = document.querySelector(`input[name="j51Workyear"][value="${cfg.job51_workyear ?? ""}"]`);
+      if (j51W) j51W.checked = true;
 
       applyPlatformView();
     }
@@ -1492,7 +1584,9 @@
         ? cfg.liepin_cities
         : currentPlatform === "shixiseng"
           ? cfg.sxs_cities
-          : cfg.cities;
+          : currentPlatform === "job51"
+            ? cfg.job51_cities
+            : cfg.cities;
       document.getElementById("cityCountTag").textContent = activeCities.length ? `已选 ${activeCities.length} 城` : "不限";
 
       let url;
@@ -1513,6 +1607,15 @@
         const firstCity = activeCities[0] && activeCities[0] !== "全国" ? activeCities[0] : "";
         const sxsType = cfg.sxs_type || "intern";
         url = `https://www.shixiseng.com/interns?page=1&type=${encodeURIComponent(sxsType)}&keyword=${encodeURIComponent(firstKw)}&area=&months=${encodeURIComponent(cfg.sxs_months || "")}&days=${encodeURIComponent(cfg.sxs_days || "")}&degree=${encodeURIComponent(cfg.sxs_degree || "")}&official=${encodeURIComponent(cfg.sxs_official || "")}&enterprise=&salary=-0&publishTime=&sortType=&city=${encodeURIComponent(firstCity)}&internExtend=`;
+      } else if (currentPlatform === "job51") {
+        const firstCity = activeCities[0] || "";
+        const params = [];
+        if (firstCity) params.push("jobArea=" + encodeURIComponent(firstCity));
+        if (firstKw) params.push("keyword=" + encodeURIComponent(firstKw));
+        if (cfg.job51_degree) params.push("degreefrom=" + encodeURIComponent(cfg.job51_degree));
+        if (cfg.job51_workyear) params.push("workyear=" + encodeURIComponent(cfg.job51_workyear));
+        params.push("searchType=2");
+        url = "https://we.51job.com/pc/search?" + params.join("&");
       } else {
         const allPos = uniqueList([...cfg.positions, ...splitCodes(cfg.position_custom)]);
         document.getElementById("degreeCountTag").textContent = cfg.degree.length ? `已选 ${cfg.degree.length} 项` : "不限";

@@ -79,6 +79,19 @@ pub struct DeliverConfig {
     #[serde(default)]
     pub sxs_official: String,
 
+    // ===== 前程无忧 51job 专属配置 =====
+    /// 51job 多城市代码列表（jobArea 6位码，如 ["070200"] 南京）
+    #[serde(default = "default_job51_cities")]
+    pub job51_cities: Vec<String>,
+    #[serde(default)]
+    pub job51_custom_cities: Vec<CustomCity>,
+    /// 51job 学历 degreefrom："" 不限 / "03" 大专 / "04" 本科 / "05" 硕士 / "06" 博士
+    #[serde(default)]
+    pub job51_degree: String,
+    /// 51job 工作年限 workyear："" 不限 / "01" 无需经验 / "02" 1年以下 / "03" 1-3年 / "04" 3-5年 / "05" 5-10年
+    #[serde(default)]
+    pub job51_workyear: String,
+
     // ===== 通用运行参数 =====
     #[serde(default = "default_interval_secs")]
     pub interval_secs: u64,
@@ -114,6 +127,9 @@ fn default_sxs_type() -> String {
 }
 fn default_sxs_degree() -> String {
     "本科".to_string()
+}
+fn default_job51_cities() -> Vec<String> {
+    vec!["070200".to_string()]
 }
 fn default_interval_secs() -> u64 {
     2
@@ -151,6 +167,10 @@ impl Default for DeliverConfig {
             sxs_days: String::new(),
             sxs_months: String::new(),
             sxs_official: String::new(),
+            job51_cities: default_job51_cities(),
+            job51_custom_cities: Vec::new(),
+            job51_degree: String::new(),
+            job51_workyear: String::new(),
             interval_secs: default_interval_secs(),
             daily_limit: default_daily_limit(),
             background_tab: default_background_tab(),
@@ -179,6 +199,7 @@ pub fn normalize_platform(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "liepin" => "liepin",
         "shixiseng" => "shixiseng",
+        "job51" | "51job" => "job51",
         _ => "boss",
     }
 }
@@ -192,6 +213,39 @@ pub fn city_display_name(platform: &str, cfg: &DeliverConfig, code: &str) -> Str
 
     if normalize_platform(platform) == "shixiseng" {
         return c.to_string();
+    }
+
+    if normalize_platform(platform) == "job51" {
+        if let Some(custom) = cfg.job51_custom_cities.iter().find(|item| item.code.trim() == c)
+            && !custom.name.trim().is_empty()
+        {
+            return custom.name.trim().to_string();
+        }
+        return match c {
+            "000000" => "全国",
+            "070200" => "南京",
+            "020000" => "上海",
+            "010000" => "北京",
+            "080200" => "杭州",
+            "070300" => "苏州",
+            "040000" => "深圳",
+            "030200" => "广州",
+            "090200" => "成都",
+            "180200" => "武汉",
+            "200200" => "西安",
+            "150200" => "合肥",
+            "190200" => "长沙",
+            "060000" => "重庆",
+            "050000" => "天津",
+            "070400" => "无锡",
+            "080300" => "宁波",
+            "110300" => "厦门",
+            "120200" => "济南",
+            "120300" => "青岛",
+            "170200" => "郑州",
+            _ => return c.to_string(),
+        }
+        .to_string();
     }
 
     if normalize_platform(platform) == "liepin" {
@@ -315,6 +369,7 @@ pub fn effective_cities(platform: &str, cfg: &DeliverConfig) -> Vec<String> {
     let src = match normalize_platform(platform) {
         "liepin" => &cfg.liepin_cities,
         "shixiseng" => &cfg.sxs_cities,
+        "job51" => &cfg.job51_cities,
         _ => &cfg.cities,
     };
     let mut seen = HashSet::new();
@@ -339,8 +394,33 @@ pub fn build_search_url(platform: &str, cfg: &DeliverConfig, city_code: &str, ke
     match normalize_platform(platform) {
         "liepin" => build_liepin_search_url(cfg, city_code, keyword),
         "shixiseng" => build_shixiseng_search_url(cfg, city_code, keyword),
+        "job51" => build_job51_search_url(cfg, city_code, keyword),
         _ => build_boss_search_url(cfg, city_code, keyword),
     }
+}
+
+/// 构造前程无忧 51job 搜索页 URL：
+/// https://we.51job.com/pc/search?jobArea=070200&keyword=...&degreefrom=04&workyear=01
+pub fn build_job51_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {
+    let mut params: Vec<String> = Vec::new();
+    let city = city_code.trim();
+    if !city.is_empty() {
+        params.push(format!("jobArea={}", urlencoding::encode(city)));
+    }
+    let kw = keyword.trim();
+    if !kw.is_empty() {
+        params.push(format!("keyword={}", urlencoding::encode(kw)));
+    }
+    let deg = cfg.job51_degree.trim();
+    if !deg.is_empty() {
+        params.push(format!("degreefrom={}", urlencoding::encode(deg)));
+    }
+    let wy = cfg.job51_workyear.trim();
+    if !wy.is_empty() {
+        params.push(format!("workyear={}", urlencoding::encode(wy)));
+    }
+    params.push("searchType=2".to_string());
+    format!("https://we.51job.com/pc/search?{}", params.join("&"))
 }
 
 /// 构造实习僧指定页码的搜索页 URL（支持 page=1, 2, 3... 直接换页采集）
@@ -536,6 +616,22 @@ mod tests {
         assert_eq!(
             build_search_url("shixiseng", &unlimited, "南京", "AI应用"),
             "https://www.shixiseng.com/interns?page=1&type=intern&keyword=AI%E5%BA%94%E7%94%A8&area=&months=&days=&degree=&official=&enterprise=&salary=-0&publishTime=&sortType=&city=%E5%8D%97%E4%BA%AC&internExtend="
+        );
+    }
+
+    #[test]
+    fn test_build_job51_search_url() {
+        let cfg = DeliverConfig {
+            platform: "job51".to_string(),
+            job51_cities: vec!["070200".to_string()],
+            job51_degree: "04".to_string(),
+            job51_workyear: "01".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(city_display_name("job51", &cfg, "070200"), "南京");
+        assert_eq!(
+            build_search_url("job51", &cfg, "070200", "Python"),
+            "https://we.51job.com/pc/search?jobArea=070200&keyword=Python&degreefrom=04&workyear=01&searchType=2"
         );
     }
 }

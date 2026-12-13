@@ -214,6 +214,7 @@ async fn api_launch_browser(
     let start_url = match platform {
         "liepin" => "https://www.liepin.com/zhaopin/",
         "shixiseng" => "https://www.shixiseng.com/interns",
+        "job51" => "https://we.51job.com/pc/search",
         _ => "https://www.zhipin.com/web/geek/jobs",
     };
     match browser::launch_browser_with_extension(&req.browser, start_url) {

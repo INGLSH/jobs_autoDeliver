@@ -492,6 +492,7 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
             "div[class*='jobCardPcContainer'], div[class*='job-card-pc-container'], a[href*='/job/'], a[href*='/a/']"
         }
         "shixiseng" => ".intern-wrap, a[href*='/intern/'], a[href*='/s_item/']",
+        "job51" => ".joblist-item, .j_joblist .e, a[href*='/pc/jobdetail'], a[href*='jobs.51job.com/']",
         _ => "li.job-card-box, li.job-card-wrapper, a[href*='/job_detail/']",
     };
 
@@ -1038,6 +1039,89 @@ async fn deliver_single_shixiseng_job(state: &Arc<AppState>, tab_id: u64) -> boo
     true
 }
 
+/// 前程无忧 51job 单岗位投递流程：检测已申请状态 -> 点击“申请职位/立即申请” -> 处理确认/外部跳转弹窗
+async fn deliver_single_job51_job(state: &Arc<AppState>, tab_id: u64) -> bool {
+    let apply_sel = "a.apply, button.apply, button, a, div[role='button'], span";
+
+    // 先检查是否已申请
+    for done_txt in ["已申请", "已投递"] {
+        let check = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": apply_sel,
+                    "text_contains": done_txt,
+                    "action": "check"
+                }),
+                6,
+            )
+            .await;
+        if check.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+            && check.get("found").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            state
+                .push_log("info", "该岗位在 51job 已申请，已同步写入去重库并跳过。")
+                .await;
+            return true;
+        }
+    }
+
+    // 等待“申请职位”按钮（超时 8 秒缺失则置顶提醒人工验证）
+    let btn = wait_until_element_present(
+        state,
+        tab_id,
+        apply_sel,
+        "51job「申请职位」按钮",
+        "申请职位",
+        8,
+        None,
+    )
+    .await;
+    if btn.is_none() || !wait_if_paused(state).await {
+        return false;
+    }
+
+    let _ = state
+        .bridge
+        .call(
+            "query_selector",
+            json!({
+                "tab_id": tab_id,
+                "selector": apply_sel,
+                "text_contains": "申请职位",
+                "action": "click"
+            }),
+            10,
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    // 如有简历选择确认弹窗，点击确认投递
+    for label in ["确认投递", "立即投递", "确定"] {
+        let res = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": ".el-dialog button, button, a",
+                    "text_contains": label,
+                    "action": "click"
+                }),
+                6,
+            )
+            .await;
+        if res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            break;
+        }
+    }
+
+    true
+}
+
 /// 阶段 2：单标签页复用投递（支持 BOSS直聘 与 猎聘）
 pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(), String> {
     let platform = normalize_platform(&cfg.platform);
@@ -1063,6 +1147,7 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
                 match platform {
                     "liepin" => "猎聘",
                     "shixiseng" => "实习僧",
+                    "job51" => "前程无忧 51job",
                     _ => "BOSS直聘",
                 },
                 pending.len(),
@@ -1170,6 +1255,8 @@ pub async fn deliver_queue(state: Arc<AppState>, cfg: DeliverConfig) -> Result<(
             deliver_single_liepin_job(&state, tab_id).await
         } else if platform == "shixiseng" {
             deliver_single_shixiseng_job(&state, tab_id).await
+        } else if platform == "job51" {
+            deliver_single_job51_job(&state, tab_id).await
         } else {
             let chat_btn_selector = "a.btn-startchat, a.op-btn-chat";
             let btn_found = wait_until_element_present(
