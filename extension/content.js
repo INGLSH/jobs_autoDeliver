@@ -412,13 +412,33 @@
   }
 
   /**
-   * 实习僧岗位卡片扫描：提取详情页 URL、岗位名、公司与薪资并按 URL 去重
+   * 辅助函数：在指定上下文节点下执行 XPath，返回匹配节点数组
+   */
+  function evalXPathAll(xpath, context = document) {
+    const res = document.evaluate(xpath, context, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    const out = [];
+    for (let i = 0; i < res.snapshotLength; i++) {
+      out.push(res.snapshotItem(i));
+    }
+    return out;
+  }
+
+  function evalXPathFirst(xpath, context = document) {
+    return document.evaluate(xpath, context, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+  }
+
+  /**
+   * 实习僧单页岗位扫描（基于 XPath）：
+   * 列表页加载完成后即包含当前页所有岗位，通过 XPath 提取卡片中的详情链接、岗位名、公司与薪资。
    */
   function scanShixisengJobsIntoMap(jobMap) {
-    const cards = document.querySelectorAll(".intern-wrap.intern-item, .intern-wrap");
+    const cards = evalXPathAll("//div[contains(@class, 'intern-wrap')]");
     if (cards.length > 0) {
       for (const card of cards) {
-        const linkEl = card.querySelector(".intern-detail__job a.title, a.title, a[href*='/intern/'], a[href*='/s_item/']");
+        const linkEl =
+          evalXPathFirst(".//div[contains(@class, 'intern-detail__job')]//a[contains(@class, 'title') and contains(@href, '/intern/')]", card) ||
+          evalXPathFirst(".//a[contains(@class, 'title') and contains(@href, '/intern/')]", card) ||
+          evalXPathFirst(".//a[contains(@href, '/intern/')]", card);
         if (!linkEl) continue;
         const rawHref = linkEl.getAttribute("href");
         if (!rawHref || rawHref.startsWith("javascript:")) continue;
@@ -432,9 +452,11 @@
         const dedupKey = fullUrl.split("?")[0];
         if (jobMap.has(dedupKey)) continue;
 
-        const companyEl = card.querySelector(".intern-detail__company a.title, .company-name, [class*='company']");
-        const salaryEl = card.querySelector(".day.font, .day, [class*='salary']");
-        const areaEl = card.querySelector(".city.ellipsis, .city");
+        const companyEl =
+          evalXPathFirst(".//div[contains(@class, 'intern-detail__company')]//a[contains(@class, 'title')]", card) ||
+          evalXPathFirst(".//*[contains(@class, 'company')]", card);
+        const salaryEl = evalXPathFirst(".//span[contains(@class, 'day')]", card);
+        const areaEl = evalXPathFirst(".//span[contains(@class, 'city')]", card);
 
         const rawSalary = salaryEl ? decodeBossSalary(salaryEl.innerText || "") : "";
         const cleanSalary = /\d/.test(rawSalary) ? rawSalary : "薪资见详情";
@@ -450,8 +472,8 @@
       return;
     }
 
-    // 兜底逻辑：直接扫描页面中指向 /intern/ 或 /s_item/ 的岗位链接
-    const links = document.querySelectorAll("a[href*='/intern/'], a[href*='/s_item/']");
+    // 兜底逻辑：XPath 直接提取所有 /intern/ 链接
+    const links = evalXPathAll("//a[contains(@href, '/intern/')]");
     for (const a of links) {
       const rawHref = a.getAttribute("href");
       if (!rawHref) continue;
@@ -467,44 +489,39 @@
         url: fullUrl,
         title: decodeBossSalary(a.innerText || "") || "(未命名岗位)",
         company: "",
-        salary: "",
+        salary: "薪资见详情",
         area: ""
       });
     }
   }
 
   /**
-   * 实习僧采集逻辑：实习僧列表页使用 Element UI 分页（.el-pagination button.btn-next），
-   * 每页采集卡片后自动点击“下一页”，直至达到 targetCount 或到达末页。
+   * 实习僧采集：支持 single_page=true（由 Rust 端通过 URL 的 page=1,2,3... 直接换页采集，最稳定）
    */
-  async function handleCollectShixisengJobs(targetCount = 30, waitMs = 1800) {
+  async function handleCollectShixisengJobs(targetCount = 30, waitMs = 1200, singlePage = true) {
     const jobMap = new Map();
-    let stagnantPages = 0;
-    const maxPages = Math.max(Math.ceil(targetCount / 15) + 5, 15);
+    await sleep(400);
+    scanShixisengJobsIntoMap(jobMap);
 
-    for (let pageIdx = 0; pageIdx < maxPages && jobMap.size < targetCount; pageIdx++) {
-      const beforeCount = jobMap.size;
-      window.scrollTo({ top: document.body.scrollHeight * 0.6, behavior: "smooth" });
-      await sleep(500);
-      scanShixisengJobsIntoMap(jobMap);
-
-      if (jobMap.size >= targetCount) break;
-
-      if (jobMap.size <= beforeCount && pageIdx > 0) {
-        stagnantPages += 1;
-        if (stagnantPages >= 2) break;
-      } else {
-        stagnantPages = 0;
+    if (!singlePage && jobMap.size < targetCount) {
+      let stagnantPages = 0;
+      const maxPages = Math.max(Math.ceil(targetCount / 15) + 5, 15);
+      for (let pageIdx = 1; pageIdx < maxPages && jobMap.size < targetCount; pageIdx++) {
+        const beforeCount = jobMap.size;
+        const nextBtn =
+          document.querySelector(".el-pagination button.btn-next:not([disabled])") ||
+          document.querySelector("button.btn-next:not([disabled]):not(.disabled)");
+        if (!nextBtn || nextBtn.disabled) break;
+        nextBtn.click();
+        await sleep(waitMs);
+        scanShixisengJobsIntoMap(jobMap);
+        if (jobMap.size <= beforeCount) {
+          stagnantPages += 1;
+          if (stagnantPages >= 2) break;
+        } else {
+          stagnantPages = 0;
+        }
       }
-
-      const nextBtn =
-        document.querySelector(".el-pagination button.btn-next:not([disabled])") ||
-        document.querySelector("button.btn-next:not([disabled]):not(.disabled)");
-      if (!nextBtn || nextBtn.disabled) break;
-
-      nextBtn.scrollIntoView({ behavior: "smooth", block: "center" });
-      nextBtn.click();
-      await sleep(waitMs);
     }
 
     const jobs = Array.from(jobMap.values()).slice(0, targetCount);
@@ -514,7 +531,7 @@
       url: location.href,
       target: targetCount,
       count: jobs.length,
-      reached_bottom: jobs.length < targetCount,
+      reached_bottom: jobs.length === 0,
       jobs
     };
   }
@@ -752,7 +769,7 @@
       const isShixiseng = req.platform === "shixiseng" || location.hostname.includes("shixiseng.com");
       const isLiepin = req.platform === "liepin" || location.hostname.includes("liepin.com");
       const task = isShixiseng
-        ? handleCollectShixisengJobs(req.target || 30, req.wait_ms || 1800)
+        ? handleCollectShixisengJobs(req.target || 30, req.wait_ms || 1200, req.single_page !== false)
         : isLiepin
           ? handleCollectLiepinJobs(req.target || 30, req.wait_ms || 1800)
           : handleCollectJobs(req.target || 50, req.scroll_pixels || 900, req.wait_ms || 1200);

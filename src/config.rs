@@ -343,9 +343,13 @@ pub fn build_search_url(platform: &str, cfg: &DeliverConfig, city_code: &str, ke
     }
 }
 
-/// 构造实习僧搜索页 URL（与官网真实参数顺序和空字段保持完全一致）：
-/// https://www.shixiseng.com/interns?page=1&type=intern&keyword=...&area=&months=4&days=5&degree=...&official=entry&enterprise=&salary=-0&publishTime=&sortType=&city=...&internExtend=
-pub fn build_shixiseng_search_url(cfg: &DeliverConfig, city_name: &str, keyword: &str) -> String {
+/// 构造实习僧指定页码的搜索页 URL（支持 page=1, 2, 3... 直接换页采集）
+pub fn build_shixiseng_search_url_page(
+    cfg: &DeliverConfig,
+    city_name: &str,
+    keyword: &str,
+    page: usize,
+) -> String {
     let sxs_type = if cfg.sxs_type.trim().is_empty() {
         "intern"
     } else {
@@ -358,7 +362,8 @@ pub fn build_shixiseng_search_url(cfg: &DeliverConfig, city_name: &str, keyword:
     };
 
     format!(
-        "https://www.shixiseng.com/interns?page=1&type={}&keyword={}&area=&months={}&days={}&degree={}&official={}&enterprise=&salary=-0&publishTime=&sortType=&city={}&internExtend=",
+        "https://www.shixiseng.com/interns?page={}&type={}&keyword={}&area=&months={}&days={}&degree={}&official={}&enterprise=&salary=-0&publishTime=&sortType=&city={}&internExtend=",
+        page.max(1),
         urlencoding::encode(sxs_type),
         urlencoding::encode(keyword.trim()),
         urlencoding::encode(cfg.sxs_months.trim()),
@@ -367,6 +372,10 @@ pub fn build_shixiseng_search_url(cfg: &DeliverConfig, city_name: &str, keyword:
         urlencoding::encode(cfg.sxs_official.trim()),
         urlencoding::encode(city),
     )
+}
+
+pub fn build_shixiseng_search_url(cfg: &DeliverConfig, city_name: &str, keyword: &str) -> String {
+    build_shixiseng_search_url_page(cfg, city_name, keyword, 1)
 }
 
 pub fn build_boss_search_url(cfg: &DeliverConfig, city_code: &str, keyword: &str) -> String {

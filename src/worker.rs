@@ -9,8 +9,8 @@
 use crate::bridge::BrowserBridge;
 use crate::browser::log_file_path;
 use crate::config::{
-    DeliverConfig, JobItem, build_search_url, city_display_name, decode_boss_salary,
-    effective_cities, normalize_platform, split_keywords,
+    DeliverConfig, JobItem, build_search_url, build_shixiseng_search_url_page, city_display_name,
+    decode_boss_salary, effective_cities, normalize_platform, split_keywords,
 };
 use crate::db::{JobDb, PLATFORM_BOSS};
 use base64::Engine;
@@ -526,6 +526,139 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                 break;
             }
 
+            // 实习僧：通过 URL 的 page=1, 2, 3... 直接换页，每页 XPath 提取全部岗位；无岗位时直接 break
+            if platform == "shixiseng" {
+                let mut kw_new_count = 0usize;
+                let mut kw_seen_count = 0usize;
+                let max_pages = (per_kw / 15).max(1) + 5;
+
+                for page_num in 1..=max_pages {
+                    if !wait_if_paused(&state).await || kw_seen_count >= per_kw {
+                        break;
+                    }
+                    let page_url = build_shixiseng_search_url_page(&cfg, city_code, kw, page_num);
+                    state
+                        .set_phase(
+                            "collecting",
+                            format!("正在采集「{}」- 关键词「{}」第 {} 页", city_name, kw, page_num),
+                        )
+                        .await;
+
+                    let tab_id = match search_tab_id {
+                        None => {
+                            let res = state
+                                .bridge
+                                .call(
+                                    "open_tab",
+                                    json!({ "url": page_url, "active": !cfg.background_tab }),
+                                    20,
+                                )
+                                .await;
+                            if !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                return Err(format!(
+                                    "打开搜索标签页失败: {}",
+                                    res.get("error").and_then(|v| v.as_str()).unwrap_or("未知错误")
+                                ));
+                            }
+                            let tid = res.get("tab_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                            search_tab_id = Some(tid);
+                            tid
+                        }
+                        Some(tid) => {
+                            let res = state
+                                .bridge
+                                .call("goto", json!({ "tab_id": tid, "url": page_url }), 20)
+                                .await;
+                            if !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                break;
+                            }
+                            tid
+                        }
+                    };
+
+                    // 直接扫描当前页已加载的全部岗位；若搜不到岗位或无该网页则直接 break
+                    let remaining = per_kw.saturating_sub(kw_seen_count).max(1);
+                    let res = state
+                        .bridge
+                        .call(
+                            "collect_jobs",
+                            json!({
+                                "tab_id": tab_id,
+                                "target": remaining,
+                                "platform": "shixiseng",
+                                "single_page": true
+                            }),
+                            20,
+                        )
+                        .await;
+
+                    let mut batch: Vec<JobItem> = Vec::new();
+                    if let Some(arr) = res.get("jobs").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            if let Some(url) = item.get("url").and_then(|v| v.as_str()) {
+                                batch.push(JobItem {
+                                    url: url.to_string(),
+                                    title: item
+                                        .get("title")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("(未命名岗位)")
+                                        .to_string(),
+                                    company: item
+                                        .get("company")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    salary: item
+                                        .get("salary")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("薪资见详情")
+                                        .to_string(),
+                                    area: item
+                                        .get("area")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    city_code: city_code.clone(),
+                                    keyword: kw.clone(),
+                                });
+                            }
+                        }
+                    }
+
+                    if batch.is_empty() {
+                        break; // 换页后无岗位，直接结束该关键词翻页
+                    }
+
+                    kw_seen_count += batch.len();
+                    let new_in_page = state
+                        .db
+                        .insert_collected_jobs(platform, &batch)
+                        .unwrap_or(0);
+                    kw_new_count += new_in_page;
+                    session_new_total += new_in_page;
+                    state.refresh_counts_for(platform).await;
+                }
+
+                {
+                    let mut st = state.status.lock().await;
+                    if let Some(cp) = st.city_progress.get_mut(city_idx) {
+                        cp.keywords.push(KeywordProgress {
+                            keyword: kw.clone(),
+                            new_count: kw_new_count,
+                            done: true,
+                        });
+                        cp.total_after_city = session_new_total;
+                    }
+                }
+                state
+                    .push_log(
+                        "ok",
+                        format!("- 关键词「{}」，搜索到{}个新岗位", kw, kw_new_count),
+                    )
+                    .await;
+                continue;
+            }
+
             let search_url = build_search_url(platform, &cfg, city_code, kw);
             state
                 .set_phase("collecting", format!("正在采集「{}」- 关键词「{}」", city_name, kw))
@@ -793,40 +926,62 @@ async fn deliver_single_liepin_job(state: &Arc<AppState>, tab_id: u64) -> bool {
     true
 }
 
-/// 实习僧单岗位投递流程：进入岗位详情页 -> 点击“投个简历”(div.resume_apply.com_res) -> 点击“确认投递”
+/// 实习僧单岗位投递流程：
+/// - 先检测共用按钮 div.btn-box.resume_apply（既匹配“已投递”也匹配“投个简历”）；
+/// - 若文案包含“已投递”，直接返回 true 标记 SQLite 去重并跳过，不误报风控；
+/// - 若为未投递（div.btn-box.resume_apply.com_res，“投个简历”），点击后等待并点击“确认投递”。
 async fn deliver_single_shixiseng_job(state: &Arc<AppState>, tab_id: u64) -> bool {
-    let apply_sel = "div.resume_apply, .resume_apply, button, a, div, span";
+    let status_btn_sel = "div.btn-box.resume_apply, div.resume_apply";
 
-    // 1. 等待并点击“投个简历”（超时 8 秒缺失则置顶提醒人工验证）
-    let apply_btn = wait_until_element_present(
+    // 1. 等待详情页投递状态按钮出现（已投递 / 投个简历）
+    let btn_res = wait_until_element_present(
         state,
         tab_id,
-        apply_sel,
-        "实习僧「投个简历」按钮",
-        "投个简历",
+        status_btn_sel,
+        "实习僧投递按钮（投个简历/已投递）",
+        "",
         8,
         None,
     )
     .await;
-    if apply_btn.is_none() || !wait_if_paused(state).await {
+    let Some(info) = btn_res else {
+        return false;
+    };
+    if !wait_if_paused(state).await {
         return false;
     }
-    let _ = state
+
+    let btn_text = info.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    if btn_text.contains("已投递") {
+        state
+            .push_log("info", "该岗位在实习僧已显示「已投递」，已同步写入去重库并跳过。")
+            .await;
+        return true;
+    }
+
+    // 2. 点击未投递按钮：div.btn-box.resume_apply.com_res（“投个简历”）
+    let click_res = state
         .bridge
         .call(
             "query_selector",
             json!({
                 "tab_id": tab_id,
-                "selector": apply_sel,
+                "selector": "div.btn-box.resume_apply.com_res, div.resume_apply.com_res",
                 "text_contains": "投个简历",
                 "action": "click"
             }),
             10,
         )
         .await;
+    if !click_res.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+        state
+            .push_log("warn", format!("未找到可点击的「投个简历」按钮（当前文案：{}），跳过。", btn_text))
+            .await;
+        return false;
+    }
     tokio::time::sleep(Duration::from_millis(1000)).await;
 
-    // 2. 等待确认弹窗并点击“确认投递”
+    // 3. 点击确认弹窗中的“确认投递”
     let confirm_texts = ["确认投递", "确定投递", "投递简历", "发送简历"];
     for _ in 0..5 {
         if !wait_if_paused(state).await {
