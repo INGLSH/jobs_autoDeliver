@@ -428,11 +428,156 @@
   }
 
   /**
-   * 实习僧单页岗位扫描（基于 XPath）：
-   * 列表页加载完成后即包含当前页所有岗位，通过 XPath 提取卡片中的详情链接、岗位名、公司与薪资。
+   * 实时解析实习僧动态 WOFF 字体（/interns/iconfonts/file?rand=...），
+   * 读取其中的 post v2.0 字形名（uniXXXX）与 cmap Format 4 映射表，
+   * 将私有区乱码 100% 还原为真实标题与薪资明文（零外部依赖，使用浏览器原生 DecompressionStream）。
    */
-  function scanShixisengJobsIntoMap(jobMap) {
-    const cards = evalXPathAll("//div[contains(@class, 'intern-wrap')]");
+  let cachedSxsFontUrl = "";
+  let cachedSxsFontMap = {};
+
+  async function loadShixisengFontMap() {
+    const htmlStr = document.documentElement?.innerHTML || "";
+    const m = htmlStr.match(/\/interns\/iconfonts\/file\?rand=[0-9.]+/);
+    if (!m) return {};
+    const fontUrl = m[0];
+    if (fontUrl === cachedSxsFontUrl && Object.keys(cachedSxsFontMap).length > 0) {
+      return cachedSxsFontMap;
+    }
+
+    try {
+      const buf = await (await fetch(fontUrl)).arrayBuffer();
+      const dv = new DataView(buf);
+      // 校验 WOFF 1.0 魔数 "wOFF" (0x774F4646)
+      if (dv.getUint32(0) !== 0x774f4646) return {};
+
+      const numTables = dv.getUint16(12);
+      const tables = {};
+      for (let i = 0; i < numTables; i++) {
+        const base = 44 + i * 20;
+        const tag = String.fromCharCode(
+          dv.getUint8(base),
+          dv.getUint8(base + 1),
+          dv.getUint8(base + 2),
+          dv.getUint8(base + 3)
+        );
+        const off = dv.getUint32(base + 4);
+        const compLen = dv.getUint32(base + 8);
+        const origLen = dv.getUint32(base + 12);
+        if (tag !== "post" && tag !== "cmap") continue;
+
+        const slice = new Uint8Array(buf, off, compLen);
+        if (compLen < origLen) {
+          const ds = new DecompressionStream("deflate");
+          const writer = ds.writable.getWriter();
+          writer.write(slice);
+          writer.close();
+          const inflated = await new Response(ds.readable).arrayBuffer();
+          tables[tag] = new DataView(inflated);
+        } else {
+          tables[tag] = new DataView(buf, off, origLen);
+        }
+      }
+
+      if (!tables.post || !tables.cmap) return {};
+
+      // 1. 解析 post v2.0 表：glyphId -> 真实字符
+      const post = tables.post;
+      const numGlyphs = post.getUint16(32);
+      const indices = [];
+      for (let i = 0; i < numGlyphs; i++) {
+        indices.push(post.getUint16(34 + i * 2));
+      }
+      let p = 34 + numGlyphs * 2;
+      const pascal = [];
+      while (p < post.byteLength) {
+        const sl = post.getUint8(p++);
+        let s = "";
+        for (let j = 0; j < sl && p < post.byteLength; j++) {
+          s += String.fromCharCode(post.getUint8(p++));
+        }
+        pascal.push(s);
+      }
+      const gidToChar = {};
+      for (let g = 0; g < numGlyphs; g++) {
+        const idx = indices[g];
+        if (idx >= 258 && idx - 258 < pascal.length) {
+          const nm = pascal[idx - 258];
+          if (nm.startsWith("uni")) {
+            const cp = parseInt(nm.slice(3), 16);
+            if (!Number.isNaN(cp)) gidToChar[g] = String.fromCodePoint(cp);
+          } else if (nm.length === 1) {
+            gidToChar[g] = nm;
+          }
+        }
+      }
+
+      // 2. 解析 cmap Format 4 子表：私有区码点 -> glyphId -> 真实字符
+      const cmap = tables.cmap;
+      const numSub = cmap.getUint16(2);
+      let sub = -1;
+      for (let i = 0; i < numSub; i++) {
+        const off = cmap.getUint32(8 + i * 8);
+        if (cmap.getUint16(off) === 4) {
+          sub = off;
+          break;
+        }
+      }
+
+      const map = {};
+      if (sub >= 0) {
+        const seg = cmap.getUint16(sub + 6) / 2;
+        const startBase = sub + 16 + seg * 2;
+        const deltaBase = startBase + seg * 2;
+        const roBase = deltaBase + seg * 2;
+        for (let s = 0; s < seg; s++) {
+          const ec = cmap.getUint16(sub + 14 + s * 2);
+          const sc = cmap.getUint16(startBase + s * 2);
+          const delta = cmap.getInt16(deltaBase + s * 2);
+          const ro = cmap.getUint16(roBase + s * 2);
+          if (sc === 0xffff) break;
+          for (let cp = sc; cp <= ec; cp++) {
+            let gid =
+              ro === 0
+                ? (cp + delta) & 0xffff
+                : cmap.getUint16(roBase + s * 2 + ro + (cp - sc) * 2);
+            if (ro !== 0 && gid !== 0) gid = (gid + delta) & 0xffff;
+            if (gidToChar[gid]) {
+              map[String.fromCodePoint(cp)] = gidToChar[gid];
+            }
+          }
+        }
+      }
+
+      cachedSxsFontUrl = fontUrl;
+      cachedSxsFontMap = map;
+      return map;
+    } catch {
+      return {};
+    }
+  }
+
+  function decodeShixisengText(raw, fontMap) {
+    if (!raw) return "";
+    let out = "";
+    for (const ch of raw) {
+      if (fontMap && fontMap[ch]) {
+        out += fontMap[ch];
+      } else {
+        const code = ch.codePointAt(0);
+        if (code < 0xe000 || code > 0xf8ff) {
+          out += ch;
+        }
+      }
+    }
+    return out.replace(/\s+/g, " ").trim();
+  }
+
+  /**
+   * 实习僧单页岗位扫描（基于 XPath + 实时 WOFF 解码）：
+   * 优先匹配 div[@searchtype='intern'] 与 intern-wrap 卡片，还原标题与薪资明文。
+   */
+  function scanShixisengJobsIntoMap(jobMap, fontMap) {
+    const cards = evalXPathAll("//div[@searchtype='intern' or contains(@class, 'intern-wrap')]");
     if (cards.length > 0) {
       for (const card of cards) {
         const linkEl =
@@ -458,12 +603,12 @@
         const salaryEl = evalXPathFirst(".//span[contains(@class, 'day')]", card);
         const areaEl = evalXPathFirst(".//span[contains(@class, 'city')]", card);
 
-        const rawSalary = salaryEl ? decodeBossSalary(salaryEl.innerText || "") : "";
-        const cleanSalary = /\d/.test(rawSalary) ? rawSalary : "薪资见详情";
+        const decodedSalary = salaryEl ? decodeShixisengText(salaryEl.innerText || "", fontMap) : "";
+        const cleanSalary = /\d/.test(decodedSalary) ? decodedSalary : "薪资见详情";
 
         jobMap.set(dedupKey, {
           url: fullUrl,
-          title: decodeBossSalary(linkEl.innerText || "") || "(未命名岗位)",
+          title: decodeShixisengText(linkEl.innerText || "", fontMap) || "(未命名岗位)",
           company: companyEl ? (companyEl.innerText || "").replace(/\s+/g, " ").trim() : "",
           salary: cleanSalary,
           area: areaEl ? (areaEl.innerText || "").replace(/\s+/g, " ").trim() : ""
@@ -487,7 +632,7 @@
       if (jobMap.has(dedupKey)) continue;
       jobMap.set(dedupKey, {
         url: fullUrl,
-        title: decodeBossSalary(a.innerText || "") || "(未命名岗位)",
+        title: decodeShixisengText(a.innerText || "", fontMap) || "(未命名岗位)",
         company: "",
         salary: "薪资见详情",
         area: ""
@@ -496,12 +641,13 @@
   }
 
   /**
-   * 实习僧采集：支持 single_page=true（由 Rust 端通过 URL 的 page=1,2,3... 直接换页采集，最稳定）
+   * 实习僧采集：加载当前页 WOFF 映射表后扫描本页岗位（single_page=true 时由 Rust 通过 page=1,2,3... 换页）
    */
   async function handleCollectShixisengJobs(targetCount = 30, waitMs = 1200, singlePage = true) {
     const jobMap = new Map();
-    await sleep(400);
-    scanShixisengJobsIntoMap(jobMap);
+    await sleep(500);
+    const fontMap = await loadShixisengFontMap();
+    scanShixisengJobsIntoMap(jobMap, fontMap);
 
     if (!singlePage && jobMap.size < targetCount) {
       let stagnantPages = 0;
@@ -514,7 +660,8 @@
         if (!nextBtn || nextBtn.disabled) break;
         nextBtn.click();
         await sleep(waitMs);
-        scanShixisengJobsIntoMap(jobMap);
+        const nextFontMap = await loadShixisengFontMap();
+        scanShixisengJobsIntoMap(jobMap, nextFontMap);
         if (jobMap.size <= beforeCount) {
           stagnantPages += 1;
           if (stagnantPages >= 2) break;
@@ -527,6 +674,8 @@
     const jobs = Array.from(jobMap.values()).slice(0, targetCount);
     return {
       ok: true,
+      ext_version: "0.2.3",
+      font_decoded: Object.keys(fontMap).length,
       title: document.title,
       url: location.href,
       target: targetCount,

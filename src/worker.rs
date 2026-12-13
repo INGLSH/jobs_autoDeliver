@@ -592,6 +592,30 @@ pub async fn collect_all_keywords(state: Arc<AppState>, cfg: DeliverConfig) -> R
                         )
                         .await;
 
+                    // 检测扩展是否过旧或发生报错，避免静默返回 0 条
+                    if !res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        state
+                            .push_log(
+                                "warn",
+                                format!(
+                                    "第 {} 页采集出错：{}",
+                                    page_num,
+                                    res.get("error").and_then(|v| v.as_str()).unwrap_or("未知错误")
+                                ),
+                            )
+                            .await;
+                        break;
+                    }
+                    if res.get("ext_version").is_none() {
+                        state
+                            .push_log(
+                                "error",
+                                "检测到浏览器中加载的扩展版本过旧，不支持实习僧采集！请点击顶部「复制扩展路径」并在扩展管理页重新加载/刷新当前 exe 同目录下的 extension 文件夹。",
+                            )
+                            .await;
+                        break;
+                    }
+
                     let mut batch: Vec<JobItem> = Vec::new();
                     if let Some(arr) = res.get("jobs").and_then(|v| v.as_array()) {
                         for item in arr {
