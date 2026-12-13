@@ -352,6 +352,22 @@ async fn api_stop(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
+async fn api_resolve_verification(State(state): State<Arc<AppState>>) -> Json<Value> {
+    state.request_manual_resolved();
+    {
+        let mut st = state.status.lock().await;
+        st.waiting_verification = false;
+        st.verification_msg.clear();
+    }
+    state
+        .push_log(
+            "ok",
+            "已点击「已解决」，将当前岗位标记为投递完成并继续下一个岗位...",
+        )
+        .await;
+    Json(json!({ "ok": true }))
+}
+
 async fn api_clear_delivered(
     State(state): State<Arc<AppState>>,
     body: Option<Json<ClearDeliveredReq>>,
@@ -457,6 +473,7 @@ async fn main() {
         .route("/api/pause", post(api_pause))
         .route("/api/resume", post(api_resume))
         .route("/api/stop", post(api_stop))
+        .route("/api/resolve-verification", post(api_resolve_verification))
         .route("/api/pending-jobs", get(api_pending_jobs))
         .route("/api/pending-jobs/delete", post(api_delete_pending))
         .route("/api/clear-delivered", post(api_clear_delivered))

@@ -85,6 +85,8 @@ pub struct AppState {
     pub pause_flag: AtomicBool,
     /// 异常时自动跳过开关（页面无风控验证但缺失投递按钮时自动跳过，不卡死等待）
     pub skip_on_error_flag: AtomicBool,
+    /// 用户在控制台顶部点击「已解决」按钮：立即结束当前异常等待，将当前岗位记为已完成投递并继续下一个
+    pub manual_resolved_flag: AtomicBool,
     pub status: Mutex<WorkerStatus>,
     pub logs: Mutex<VecDeque<LogEntry>>,
     /// 多平台并发验证互斥锁：确保同一时刻最多只置顶 1 个需要人工验证的标签页，避免多标签页互相抢焦点
@@ -104,6 +106,7 @@ impl AppState {
             stop_flag: AtomicBool::new(false),
             pause_flag: AtomicBool::new(false),
             skip_on_error_flag: AtomicBool::new(skip_on_error),
+            manual_resolved_flag: AtomicBool::new(false),
             status: Mutex::new(WorkerStatus {
                 phase: "idle".to_string(),
                 running: false,
@@ -261,6 +264,22 @@ impl AppState {
 
     pub fn skip_on_error(&self) -> bool {
         self.skip_on_error_flag.load(Ordering::SeqCst)
+    }
+
+    pub fn request_manual_resolved(&self) {
+        self.manual_resolved_flag.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_manual_resolved(&self) -> bool {
+        self.manual_resolved_flag.load(Ordering::SeqCst)
+    }
+
+    pub fn take_manual_resolved(&self) -> bool {
+        self.manual_resolved_flag.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn clear_manual_resolved(&self) {
+        self.manual_resolved_flag.store(false, Ordering::SeqCst);
     }
 
     pub fn is_paused(&self) -> bool {
@@ -455,7 +474,29 @@ async fn wait_if_login_or_risk_challenge(
         .await;
 
     loop {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if state.is_manual_resolved() {
+                let _ = state
+                    .bridge
+                    .call("banner", json!({ "tab_id": tab_id, "show": false }), 5)
+                    .await;
+                {
+                    let mut st = state.status.lock().await;
+                    st.phase = prev_phase;
+                    st.waiting_verification = false;
+                    st.verification_msg.clear();
+                }
+                return Some(false);
+            }
+            if state.should_stop() {
+                let _ = state
+                    .bridge
+                    .call("banner", json!({ "tab_id": tab_id, "show": false }), 5)
+                    .await;
+                return None;
+            }
+        }
         if !wait_if_paused(state).await {
             let _ = state
                 .bridge
@@ -518,6 +559,21 @@ async fn wait_until_element_present(
     let prev_phase = state.status.lock().await.phase.clone();
 
     loop {
+        if state.is_manual_resolved() {
+            if alerted {
+                let _ = state
+                    .bridge
+                    .call("banner", json!({ "tab_id": tab_id, "show": false }), 5)
+                    .await;
+                {
+                    let mut st = state.status.lock().await;
+                    st.phase = prev_phase;
+                    st.waiting_verification = false;
+                    st.verification_msg.clear();
+                }
+            }
+            return None;
+        }
         if !wait_if_paused(state).await {
             return None;
         }
@@ -679,7 +735,16 @@ async fn wait_until_element_present(
                 .await;
         }
 
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        if alerted {
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if state.is_manual_resolved() || state.should_stop() {
+                    break;
+                }
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
     }
 }
 
@@ -1202,9 +1267,37 @@ pub async fn collect_all_keywords(
     Ok(())
 }
 
-/// 猎聘单岗位三步投递流程：聊一聊 -> 发简历 -> 立即投递（使用平台在线简历，不需要本地图片）
+/// 猎聘单岗位三步投递流程：检测“继续聊/已投递” -> 聊一聊 -> 发简历 -> 立即投递（使用平台在线简历，不需要本地图片）
 async fn deliver_single_liepin_job(state: &Arc<AppState>, tab_id: u64) -> bool {
     let clickable_sel = "button, a, div[role='button'], span";
+
+    // 0. 先检查是否已投递/已沟通过（猎聘已投递岗位按钮显示为「继续聊」）
+    for done_txt in ["继续聊", "已投递", "已申请"] {
+        let check = state
+            .bridge
+            .call(
+                "query_selector",
+                json!({
+                    "tab_id": tab_id,
+                    "selector": clickable_sel,
+                    "text_contains": done_txt,
+                    "action": "check"
+                }),
+                6,
+            )
+            .await;
+        if check.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+            && check.get("found").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            state
+                .push_log(
+                    "info",
+                    format!("该岗位在猎聘已显示「{}」，已同步写入去重库并跳过。", done_txt),
+                )
+                .await;
+            return true;
+        }
+    }
 
     // 1. 等待并点击“聊一聊”（超时 8 秒缺失则检测登录/风控）
     let chat_btn = wait_until_element_present(
@@ -1355,7 +1448,7 @@ async fn deliver_single_shixiseng_job(state: &Arc<AppState>, tab_id: u64) -> boo
     }
 
     let btn_text = info.get("text").and_then(|v| v.as_str()).unwrap_or("");
-    if btn_text.contains("已投递") {
+    if btn_text.contains("已投递") || btn_text.contains("已申请") {
         state
             .push_log("info", "该岗位在实习僧已显示「已投递」，已同步写入去重库并跳过。")
             .await;
@@ -1517,6 +1610,9 @@ async fn deliver_job51_search_card(
                         None,
                     )
                     .await;
+                    if state.is_manual_resolved() {
+                        return Job51DeliverOutcome::Delivered;
+                    }
                     if ready.is_none() || !wait_if_paused(state).await {
                         return Job51DeliverOutcome::Abort;
                     }
@@ -1698,6 +1794,9 @@ async fn deliver_zhilian_search_card(
                         None,
                     )
                     .await;
+                    if state.is_manual_resolved() {
+                        return Job51DeliverOutcome::Delivered;
+                    }
                     if ready.is_none() || !wait_if_paused(state).await {
                         return Job51DeliverOutcome::Abort;
                     }
@@ -1809,15 +1908,15 @@ async fn deliver_single_zhilian_job(state: &Arc<AppState>, tab_id: u64) -> bool 
 async fn deliver_single_nowcoder_job(state: &Arc<AppState>, tab_id: u64) -> bool {
     let apply_sel = "button.el-button--primary, button, a, div[role='button']";
 
-    // 先检查主操作区按钮是否已处于「已投递 / 已申请」状态（仅查按钮，避免正文或导航文字误判）
-    for done_txt in ["已投递", "已申请"] {
+    // 先检查主操作区按钮是否已处于「已投递 / 已申请 / 继续沟通」状态（仅查按钮，避免正文或导航文字误判）
+    for done_txt in ["已投递", "已申请", "继续沟通"] {
         let check = state
             .bridge
             .call(
                 "query_selector",
                 json!({
                     "tab_id": tab_id,
-                    "selector": "button.el-button, button",
+                    "selector": "button.el-button, button, a, div[role='button']",
                     "text_contains": done_txt,
                     "action": "check"
                 }),
@@ -1828,7 +1927,10 @@ async fn deliver_single_nowcoder_job(state: &Arc<AppState>, tab_id: u64) -> bool
             && check.get("found").and_then(|v| v.as_bool()).unwrap_or(false)
         {
             state
-                .push_log("info", "该岗位在牛客网已投递，已同步写入去重库并跳过。")
+                .push_log(
+                    "info",
+                    format!("该岗位在牛客网已显示「{}」，已同步写入去重库并跳过。", done_txt),
+                )
                 .await;
             return true;
         }
@@ -2120,6 +2222,8 @@ pub async fn deliver_queue(
             }
         };
 
+        state.clear_manual_resolved();
+
         // 投递前先检测是否因会话过期跳转登录页或弹出登录/风控拦截；检测到则置顶提醒等待人工完成后再继续
         if wait_if_login_or_risk_challenge(&state, tab_id, platform, true)
             .await
@@ -2129,7 +2233,9 @@ pub async fn deliver_queue(
         }
 
         let mut stop_delivery_loop = false;
-        let delivered_ok = if platform == "liepin" {
+        let mut delivered_ok = if state.is_manual_resolved() {
+            true
+        } else if platform == "liepin" {
             deliver_single_liepin_job(&state, tab_id).await
         } else if platform == "shixiseng" {
             deliver_single_shixiseng_job(&state, tab_id).await
@@ -2174,76 +2280,97 @@ pub async fn deliver_queue(
             )
             .await;
 
-            if btn_found.is_some() && wait_if_paused(&state).await {
-                let _ = state
-                    .bridge
-                    .call(
-                        "query_selector",
-                        json!({
-                            "tab_id": tab_id,
-                            "selector": chat_btn_selector,
-                            "action": "click"
-                        }),
+            if let Some(ref btn_info) = btn_found
+                && wait_if_paused(&state).await
+            {
+                let btn_txt = btn_info.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                if btn_txt.contains("继续沟通") {
+                    state
+                        .push_platform_log(
+                            platform,
+                            multi_mode,
+                            "info",
+                            "该岗位在 BOSS直聘已显示「继续沟通」，已同步写入去重库并跳过。",
+                        )
+                        .await;
+                    true
+                } else {
+                    let _ = state
+                        .bridge
+                        .call(
+                            "query_selector",
+                            json!({
+                                "tab_id": tab_id,
+                                "selector": chat_btn_selector,
+                                "action": "click"
+                            }),
+                            10,
+                        )
+                        .await;
+
+                    let chat_input_selector =
+                        "div#chat-input.chat-input[contenteditable='true'], #chat-input, textarea.input-area";
+                    let greet_confirm = ".greet-boss-dialog .greet-boss-footer a.sure-btn";
+                    let input_found = wait_until_element_present(
+                        &state,
+                        tab_id,
+                        chat_input_selector,
+                        "聊天输入框",
+                        "",
                         10,
+                        Some(greet_confirm),
                     )
                     .await;
 
-                let chat_input_selector =
-                    "div#chat-input.chat-input[contenteditable='true'], #chat-input, textarea.input-area";
-                let greet_confirm = ".greet-boss-dialog .greet-boss-footer a.sure-btn";
-                let input_found = wait_until_element_present(
-                    &state,
-                    tab_id,
-                    chat_input_selector,
-                    "聊天输入框",
-                    "",
-                    10,
-                    Some(greet_confirm),
-                )
-                .await;
+                    if input_found.is_some() && wait_if_paused(&state).await {
+                        if !cfg.greeting.trim().is_empty() {
+                            let _ = state
+                                .bridge
+                                .call(
+                                    "query_selector",
+                                    json!({
+                                        "tab_id": tab_id,
+                                        "selector": chat_input_selector,
+                                        "action": "type",
+                                        "text": cfg.greeting
+                                    }),
+                                    10,
+                                )
+                                .await;
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            let _ = state
+                                .bridge
+                                .call(
+                                    "query_selector",
+                                    json!({
+                                        "tab_id": tab_id,
+                                        "selector": "button[type='send'], button.btn-send, .btn-send",
+                                        "action": "click"
+                                    }),
+                                    10,
+                                )
+                                .await;
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
 
-                if input_found.is_some() && wait_if_paused(&state).await {
-                    if !cfg.greeting.trim().is_empty() {
-                        let _ = state
-                            .bridge
-                            .call(
-                                "query_selector",
-                                json!({
-                                    "tab_id": tab_id,
-                                    "selector": chat_input_selector,
-                                    "action": "type",
-                                    "text": cfg.greeting
-                                }),
-                                10,
-                            )
-                            .await;
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                        let _ = state
-                            .bridge
-                            .call(
-                                "query_selector",
-                                json!({
-                                    "tab_id": tab_id,
-                                    "selector": "button[type='send'], button.btn-send, .btn-send",
-                                    "action": "click"
-                                }),
-                                10,
-                            )
-                            .await;
-                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        if let Some(ref payload) = img_payload {
+                            send_image_in_chat(&state, tab_id, payload).await;
+                        }
+                        true
+                    } else {
+                        false
                     }
-
-                    if let Some(ref payload) = img_payload {
-                        send_image_in_chat(&state, tab_id, payload).await;
-                    }
-                    true
-                } else {
-                    false
                 }
             } else {
                 false
             }
         };
+
+        let resolved_manually = state.take_manual_resolved();
+        if resolved_manually {
+            delivered_ok = true;
+            stop_delivery_loop = false;
+        }
 
         if delivered_ok {
             let _ = state.db.mark_delivered(platform, &job.url);
@@ -2260,7 +2387,15 @@ pub async fn deliver_queue(
                     platform,
                     multi_mode,
                     "ok",
-                    format!("[{}/{}] 投递完成：{} | {}{}", seq, total, job.title, job.company, salary_display),
+                    format!(
+                        "[{}/{}] {}：{} | {}{}",
+                        seq,
+                        total,
+                        if resolved_manually { "已手动确认解决并记为投递完成" } else { "投递完成" },
+                        job.title,
+                        job.company,
+                        salary_display
+                    ),
                 )
                 .await;
         } else if !stop_delivery_loop && !state.should_stop() {

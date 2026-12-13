@@ -755,6 +755,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
         <span id="verifyBannerText"></span>
       </div>
+      <button type="button" class="btn btn-sm btn-primary" onclick="markVerificationResolved()" style="flex-shrink:0;">已解决</button>
     </div>
 
     <div id="errorBanner" class="banner banner-danger" role="alert">
@@ -2124,6 +2125,12 @@
     async function stopTask() {
       await fetch("/api/stop", { method: "POST" });
       showToast("已发送停止指令");
+    }
+
+    async function markVerificationResolved() {
+      await fetch("/api/resolve-verification", { method: "POST" });
+      document.getElementById("verifyBanner").classList.remove("show");
+      showToast("已确认解决，当前岗位记为已完成并继续下一个");
     }
 
     async function clearDelivered() {
